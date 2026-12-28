@@ -8,6 +8,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { extractDriveLinks } from '../src/lib/links.js';
 import { seal } from '../src/lib/seal.js';
+import { openWeb } from './web.mjs';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -342,6 +343,27 @@ async function checkAccounts(env, fetchImpl) {
   return bad ? 1 : 0;
 }
 
+/** בדיקת קישורים: "בדיקה <קישור>". בודק אילו דרכי הורדה פתוחות, בלי להעתיק ובלי להציג פרטים */
+async function checkLinks(env, links, fetchImpl) {
+  const drive = createDrive({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, refreshToken: env.GOOGLE_REFRESH_TOKEN, fetchImpl });
+  let n = 0;
+  for (const link of links) {
+    n++;
+    try {
+      const f = await drive.getFile(link.id, link.resourceKey);
+      console.log(`קישור ${n}: ✓ יש גישה | העתקה מותרת: ${f.capabilities?.canCopy} | הורדה מותרת: ${f.capabilities?.canDownload} | ${f.size ? Math.ceil(f.size / 1048576) + 'MB' : 'בלי גודל'}`);
+    } catch (e) { console.log(`קישור ${n}: ✗ ${explain(e, false)}`); }
+    try {
+      const part = await drive.media(link.id, 0, 1023, link.resourceKey);
+      console.log(`קישור ${n}: הורדה דרך הממשק לתוכנות: ✓ (${part.length})`);
+    } catch (e) { console.log(`קישור ${n}: הורדה דרך הממשק לתוכנות: ✗ ${e.reason || e.status}`); }
+    const w = await openWeb(link.id, { rk: link.resourceKey, fetchImpl });
+    await w.res?.body?.cancel();
+    console.log(`קישור ${n}: הורדה דרך דף הדפדפן: ${w.kind === 'file' ? '✓' : '✗'} ${w.kind} (${w.status})`);
+  }
+  return 0;
+}
+
 export async function main(env = process.env, fetchImpl = fetch) {
   const missing = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN'].filter((k) => !env[k]);
   if (missing.length) {
@@ -350,6 +372,7 @@ export async function main(env = process.env, fetchImpl = fetch) {
   }
   const inputs = readInputs(env);
   if (/^(check|בדיקה)$/i.test((inputs.links || '').trim())) return checkAccounts(env, fetchImpl);
+  if (/^(check|בדיקה)\s/i.test((inputs.links || '').trim())) return checkLinks(env, extractDriveLinks(inputs.links), fetchImpl);
   const links = extractDriveLinks(inputs.links || '');
   if (!links.length) {
     console.log('✗ לא מצאתי קישור של Google Drive בטקסט שהודבק.');
