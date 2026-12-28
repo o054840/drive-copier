@@ -25,3 +25,57 @@ export async function openWeb(id, { rk, from = 0, fetchImpl = fetch } = {}) {
   }
   return { kind: 'other', status: 0 };
 }
+
+/**
+ * קורא קובץ ברצף מדף ההורדה, ומחזיר אותו בחלקים לפי בקשה.
+ * הורדה אחת רציפה לכל הקובץ; אם החיבור נופל – ממשיכים מאותה נקודה.
+ */
+export function webReader(id, { rk, fetchImpl = fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  let stream = null;
+  let pos = 0;
+  let rest = null; // מה שהגיע ועוד לא נמסר
+
+  async function open(from) {
+    await close();
+    const w = await openWeb(id, { rk, from, fetchImpl });
+    if (w.kind !== 'file') throw Object.assign(new Error(w.kind), { webKind: w.kind });
+    stream = w.res.body.getReader();
+    pos = w.res.status === 206 ? from : 0; // אם השרת התעלם מהבקשה להמשיך – מדלגים על מה שכבר יש
+  }
+  async function close() {
+    const s = stream;
+    stream = null;
+    rest = null;
+    await s?.cancel().catch(() => {});
+  }
+
+  return {
+    close,
+    async read(from, to) {
+      const out = new Uint8Array(to - from + 1);
+      let have = 0;
+      for (let fails = 0; have < out.length;) {
+        try {
+          if (!stream || pos > from + have) await open(from + have);
+          if (!rest) {
+            const { done, value } = await stream.read();
+            if (done) throw new Error('ended');
+            rest = value;
+          }
+          const skip = Math.min(rest.length, from + have - pos);
+          const take = Math.min(rest.length - skip, out.length - have);
+          out.set(rest.subarray(skip, skip + take), have);
+          have += take;
+          pos += skip + take;
+          rest = skip + take < rest.length ? rest.subarray(skip + take) : null;
+          if (take) fails = 0;
+        } catch (e) {
+          await close();
+          if (['quota', 'login'].includes(e.webKind) || ++fails > 5) throw e;
+          await wait(1000 * 2 ** fails);
+        }
+      }
+      return out;
+    },
+  };
+}

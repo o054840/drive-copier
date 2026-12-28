@@ -186,8 +186,9 @@ test('הודעת ההגבלה אומרת אם נוסתה הורדה ומה חס�
   assert.match((await copyLink(locked.drive, { id: 'src' }, 'd')).publicError, /חסם הורדה \[userRateLimitExceeded\]/);
   const s = transferServer(Buffer.from('abc'));
   const drive = createDrive({ clientId: 'i', clientSecret: 's', refreshToken: 'good', wait: async () => {}, fetchImpl: async (u, o) => (String(u).includes('alt=media')
-    ? res(403, { error: { errors: [{ reason: 'downloadQuotaExceeded' }] } }) : s.fetch(u, o)) });
-  assert.match((await copyLink(drive, { id: 'src' }, 'd')).publicError, /הורד יותר מדי פעמים.*\[downloadQuotaExceeded\]/);
+    ? res(403, { error: { errors: [{ reason: 'downloadQuotaExceeded' }] } })
+    : String(u).includes('usercontent') ? new Response('<title>Google Drive - Quota exceeded</title>') : s.fetch(u, o)) });
+  assert.match((await copyLink(drive, { id: 'src' }, 'd')).publicError, /הורד יותר מדי פעמים.*המכסה נגמרה.*\[downloadQuotaExceeded\]/);
 });
 
 test('קובץ שפתוח רק לחשבון הנוסף: הוא מוריד, והחשבון הראשי מעלה', async () => {
@@ -217,4 +218,32 @@ test('בדיקת חיבור: מזהה חשבון שחובר פעמיים, ולא
   } finally { console.log = log; }
   assert.match(lines.join('\n'), /אותו חשבון/);
   assert.doesNotMatch(lines.join('\n'), /id-\d/);
+});
+
+test('מכסת ההורדה נגמרה בממשק: יורד מדף ההורדה הרגיל, כולל דף אישור וניתוק באמצע', async () => {
+  const data = Buffer.alloc(40 * 1024 * 1024).map((_, i) => i % 253);
+  for (const ignoreRange of [false, true]) {
+    const s = transferServer(data);
+    let opens = 0;
+    const fetchImpl = async (u, o = {}) => {
+      const url = new URL(u);
+      if (url.searchParams.get('alt') === 'media') return res(403, { error: { errors: [{ reason: 'downloadQuotaExceeded' }] } });
+      if (url.hostname !== 'drive.usercontent.google.com') return s.fetch(u, o);
+      assert.equal(o.headers.Authorization, undefined, 'אסימון הגישה לא נשלח לדף ההורדה');
+      if (url.searchParams.get('confirm') !== 't') return new Response('<form id="download-form" action="https://drive.usercontent.google.com/download" method="get"><input type="hidden" name="id" value="src"><input type="hidden" name="confirm" value="t"></form>');
+      opens++;
+      const from = ignoreRange ? 0 : Number(o.headers.Range?.match(/\d+/)?.[0] || 0);
+      let at = from;
+      const cut = opens === 1 ? 35 * 1024 * 1024 : Infinity;
+      return new Response(new ReadableStream({ pull(c) {
+        if (at >= cut) return c.error(new Error('drop'));
+        if (at >= data.length) return c.close();
+        c.enqueue(new Uint8Array(data.subarray(at, at + 1_000_003))); at += 1_000_003;
+      } }), { status: from ? 206 : 200, headers: { 'content-disposition': 'attachment' } });
+    };
+    const drive = createDrive({ clientId: 'i', clientSecret: 's', refreshToken: 'good', fetchImpl, wait: async () => {} });
+    const r = await copyLink(drive, { id: 'src' }, 'd');
+    assert.equal(r.ok, true, r.error);
+    assert.ok(Buffer.from(s.got).equals(data), 'התוכן זהה');
+  }
 });

@@ -8,7 +8,8 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { extractDriveLinks } from '../src/lib/links.js';
 import { seal } from '../src/lib/seal.js';
-import { openWeb } from './web.mjs';
+import { openWeb, webReader } from './web.mjs';
+import { createHash } from 'node:crypto';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -28,7 +29,10 @@ export const isLimit = (e) => e?.status === 429 || /rateLimit|dailyLimit|downloa
 export function explain(e, details = true) {
   const r = e?.reason || '';
   const s = e?.status;
-  if (r === 'downloadQuotaExceeded') return `הקובץ הזה הורד יותר מדי פעמים, ו-Google חסמה זמנית את ההעתקה ואת ההורדה מהשרת. אפשר לנסות להוריד דרך הדפדפן, או לחכות (בדרך כלל עד 24 שעות) [${r}]`;
+  if (r === 'downloadQuotaExceeded') {
+    const why = { login: 'והוא לא פתוח לכל מי שיש לו את הקישור, אז אפשר להוריד אותו רק מהדפדפן שלך', quota: 'וגם דף ההורדה הרגיל אומר שהמכסה נגמרה' }[e.webKind] || 'וגם דרך דף ההורדה הרגיל לא הצלחתי';
+    return `הקובץ הזה הורד יותר מדי פעמים ו-Google חסמה זמנית את ההעתקה, ${why}. בדרך כלל זה משתחרר תוך 24 שעות [${r}]`;
+  }
   if (isLimit(e)) return `Google הגבילה זמנית את ההעתקה${e.detail ? `, ${e.detail}` : ''} [${r || s}]`;
   if (r === 'otherAccountDoc') return 'זה מסמך Google מחשבון אחר, ואי אפשר להעביר אותו ישירות. שתף אותו עם החשבון הראשי ונסה שוב';
   if (r === 'cannotCopyFile') return 'בעל הקובץ חסם העתקה של הקובץ הזה';
@@ -137,13 +141,26 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
       body: JSON.stringify({ name, mimeType: f.mimeType, parents: [parent] }),
     }).catch((e) => { throw Object.assign(e, { detail: 'וגם ההעלאה לדרייב שלך מוגבלת' }); });
     const session = start.headers.get('location');
+    // אם מכסת ההורדה נגמרה בממשק לתוכנות – מורידים מדף ההורדה הרגיל, כמו בדפדפן
+    let web = null;
+    const readAny = async (from, to) => {
+      if (!web) {
+        try { return await readPart(f.id, from, to, rk, patient); } catch (e) {
+          if (e.reason !== 'downloadQuotaExceeded') throw e;
+          web = webReader(f.id, { rk, fetchImpl, wait });
+        }
+      }
+      try { return await web.read(from, to); } catch (e) {
+        throw Object.assign(new DriveError(403, 'downloadQuotaExceeded'), { webKind: e.webKind });
+      }
+    };
     let pos = 0;
     let stuck = 0;
     for (;;) {
       let part = new Uint8Array(0);
       if (size) {
         const end = Math.min(pos + CHUNK, size) - 1;
-        part = await readPart(f.id, pos, end, rk, patient);
+        part = await readAny(pos, end);
         if (part.length !== end - pos + 1) throw new DriveError(0, 'badDownload');
       }
       const r = await putPart(session, part, pos, size);
@@ -157,6 +174,7 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
         await request(`/files/${r.file.id}`, { method: 'PATCH', body: { trashed: true } }); // עותק פגום שלנו – לאשפה
         throw new DriveError(0, 'badChecksum');
       }
+      await web?.close();
       return r.file;
     }
   }
@@ -344,22 +362,35 @@ async function checkAccounts(env, fetchImpl) {
 }
 
 /** בדיקת קישורים: "בדיקה <קישור>". בודק אילו דרכי הורדה פתוחות, בלי להעתיק ובלי להציג פרטים */
-async function checkLinks(env, links, fetchImpl) {
+async function checkLinks(env, links, fetchImpl, full) {
   const drive = createDrive({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, refreshToken: env.GOOGLE_REFRESH_TOKEN, fetchImpl });
   let n = 0;
   for (const link of links) {
     n++;
+    let f = null;
     try {
-      const f = await drive.getFile(link.id, link.resourceKey);
+      f = await drive.getFile(link.id, link.resourceKey);
       console.log(`קישור ${n}: ✓ יש גישה | העתקה מותרת: ${f.capabilities?.canCopy} | הורדה מותרת: ${f.capabilities?.canDownload} | ${f.size ? Math.ceil(f.size / 1048576) + 'MB' : 'בלי גודל'}`);
     } catch (e) { console.log(`קישור ${n}: ✗ ${explain(e, false)}`); }
     try {
-      const part = await drive.media(link.id, 0, 1023, link.resourceKey);
+      const part = await drive.media(link.id, 0, full ? Math.min(CHUNK, Number(f?.size) || 1024) - 1 : 1023, link.resourceKey);
       console.log(`קישור ${n}: הורדה דרך הממשק לתוכנות: ✓ (${part.length})`);
     } catch (e) { console.log(`קישור ${n}: הורדה דרך הממשק לתוכנות: ✗ ${e.reason || e.status}`); }
     const w = await openWeb(link.id, { rk: link.resourceKey, fetchImpl });
     await w.res?.body?.cancel();
     console.log(`קישור ${n}: הורדה דרך דף הדפדפן: ${w.kind === 'file' ? '✓' : '✗'} ${w.kind} (${w.status})`);
+    if (full && w.kind === 'file' && f?.md5Checksum) {
+      const size = Number(f.size);
+      const web = webReader(link.id, { rk: link.resourceKey, fetchImpl });
+      const hash = createHash('md5');
+      const t = Date.now();
+      try {
+        for (let p = 0; p < size; p += CHUNK) hash.update(await web.read(p, Math.min(p + CHUNK, size) - 1));
+        const same = hash.digest('hex') === f.md5Checksum;
+        console.log(`קישור ${n}: הורדה מלאה דרך דף הדפדפן: ${same ? '✓ זהה למקור' : '✗ לא זהה למקור'} (${Math.round((Date.now() - t) / 1000)} שניות)`);
+      } catch (e) { console.log(`קישור ${n}: הורדה מלאה דרך דף הדפדפן: ✗ ${e.webKind || 'נקטעה'}`); }
+      await web.close();
+    }
   }
   return 0;
 }
@@ -372,7 +403,7 @@ export async function main(env = process.env, fetchImpl = fetch) {
   }
   const inputs = readInputs(env);
   if (/^(check|בדיקה)$/i.test((inputs.links || '').trim())) return checkAccounts(env, fetchImpl);
-  if (/^(check|בדיקה)\s/i.test((inputs.links || '').trim())) return checkLinks(env, extractDriveLinks(inputs.links), fetchImpl);
+  if (/^(check|check-full|בדיקה)\s/i.test((inputs.links || '').trim())) return checkLinks(env, extractDriveLinks(inputs.links), fetchImpl, /^check-full/i.test(inputs.links.trim()));
   const links = extractDriveLinks(inputs.links || '');
   if (!links.length) {
     console.log('✗ לא מצאתי קישור של Google Drive בטקסט שהודבק.');
