@@ -61,6 +61,7 @@
 - אם Google מגבילה העתקות, הקובץ עובר דרך הזיכרון של השרת ישר לדרייב שלך, ולא נשמר בשום מקום בדרך.
 - הפירוט חוזר לתוסף מוצפן, במפתח חד-פעמי שנוצר לכל בקשה.
 - מפתחות Google נשמרים רק ב-Settings ← Secrets and variables ← Actions: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`.
+- אפשר לחבר חשבון Google נוסף שלך, לקריאה בלבד, לקבצים שפתוחים רק לו: `node tools/connect-google.mjs --account 2`.
 - מפתח ה-Apps Script נוצר בתוסף ולא נמצא בקוד.
 
 ## מגבלות שכדאי להכיר

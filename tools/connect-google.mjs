@@ -5,6 +5,7 @@
 //  4. שומר את שלושת המפתחות כסודות במאגר
 // שום מפתח לא מוצג על המסך ולא נשמר בקובץ. היומן connect-google.log כולל רק את שלבי ההתקדמות.
 // הרצה: node tools/connect-google.mjs   (בדיקה בלבד, בלי לשנות כלום: --check)
+// חשבון Google נוסף, לקריאת קבצים שפתוחים רק לו: node tools/connect-google.mjs --account 2   (או 3)
 import { appendFileSync, readFileSync, readdirSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -14,6 +15,7 @@ import { DEFAULT_REPO } from '../src/lib/github.js';
 
 const REDIRECT = 'https://developers.google.com/oauthplayground';
 const SCOPE = 'https://www.googleapis.com/auth/drive';
+const READ_ONLY = 'https://www.googleapis.com/auth/drive.readonly';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 class Stop extends Error {}
@@ -33,9 +35,9 @@ export function findClient(dirs = [root, join(root, '..')]) {
   throw new Stop('לא מצאתי את קובץ client_secret של Google ליד הפרויקט.');
 }
 
-export function authUrl(id) {
+export function authUrl(id, scope = SCOPE) {
   return 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
-    client_id: id, redirect_uri: REDIRECT, response_type: 'code', scope: SCOPE, access_type: 'offline', prompt: 'consent',
+    client_id: id, redirect_uri: REDIRECT, response_type: 'code', scope, access_type: 'offline', prompt: 'select_account consent',
   });
 }
 
@@ -132,7 +134,8 @@ export function setSecret(name, value) {
   say(`  ✓ ${name}`);
 }
 
-export async function main(checkOnly, { save = setSecret, pageUrl = authUrl } = {}) {
+export async function main(checkOnly, { save = setSecret, pageUrl = authUrl, account = 1 } = {}) {
+  const scope = account === 1 ? SCOPE : READ_ONLY;
   const client = findClient();
   say('✓ קובץ המפתח של Google נמצא');
   if (spawnSync('gh', ['secret', 'list', '-R', DEFAULT_REPO]).status !== 0) throw new Stop('אין חיבור ל-GitHub במחשב הזה.');
@@ -143,10 +146,11 @@ export async function main(checkOnly, { save = setSecret, pageUrl = authUrl } = 
   say('✓ קובץ המפתח עדיין בתוקף');
   if (checkOnly) return;
 
-  say('\nעכשיו ייפתח דף של Google. בוחרים את החשבון ומאשרים.');
+  say(account === 1 ? '\nעכשיו ייפתח דף של Google. בוחרים את החשבון ומאשרים.'
+    : '\nעכשיו ייפתח דף של Google. בוחרים את החשבון ה*נוסף* (לא הראשי) ומאשרים. הגישה אליו היא לקריאה בלבד.');
   say('אחרי האישור ייפתח דף באנגלית: לא לוחצים בו על כלום ולא מעתיקים כלום. משאירים אותו פתוח כמה שניות.');
   say('ממתין לאישור...\n');
-  const data = await watchForCode(pageUrl(client.id), async (code) => {
+  const data = await watchForCode(pageUrl(client.id, scope), async (code) => {
     const r = await exchange(client, code);
     if (r.ok) return r.data;
     say(`  זוהה דף אישור, אבל Google דחתה את הקוד (${r.data.error}). ממשיך לחכות לאישור חדש...`);
@@ -155,12 +159,14 @@ export async function main(checkOnly, { save = setSecret, pageUrl = authUrl } = 
   if (!data.refresh_token) throw new Stop('Google לא החזירה מפתח קבוע. מריצים שוב.');
 
   say('✓ המפתח התקבל מ-Google');
-  if (!String(data.scope).includes(SCOPE)) throw new Stop('האישור התקבל בלי גישה לדרייב. מריצים שוב ומסמנים את התיבה של הדרייב.');
+  if (!String(data.scope).split(' ').includes(scope)) throw new Stop('האישור התקבל בלי גישה לדרייב. מריצים שוב ומסמנים את התיבה של הדרייב.');
 
   say('שומר במאגר:');
-  save('GOOGLE_CLIENT_ID', client.id);
-  save('GOOGLE_CLIENT_SECRET', client.secret);
-  save('GOOGLE_REFRESH_TOKEN', data.refresh_token);
+  if (account === 1) {
+    save('GOOGLE_CLIENT_ID', client.id);
+    save('GOOGLE_CLIENT_SECRET', client.secret);
+  }
+  save(account === 1 ? 'GOOGLE_REFRESH_TOKEN' : `GOOGLE_REFRESH_TOKEN_${account}`, data.refresh_token);
   if (data.refresh_token_expires_in) {
     say(`\n⚠ המפתח יפוג בעוד ${Math.round(data.refresh_token_expires_in / 86400)} ימים, כי האפליקציה במצב Testing.`);
     say('  כדי שלא יפוג: לוחצים Publish app בדף https://console.cloud.google.com/auth/audience ומריצים שוב.');
@@ -169,7 +175,10 @@ export async function main(checkOnly, { save = setSecret, pageUrl = authUrl } = 
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  main(process.argv.includes('--check')).catch((e) => {
+  const i = process.argv.indexOf('--account');
+  const account = i < 0 ? 1 : Number(process.argv[i + 1]);
+  if (![1, 2, 3].includes(account)) { console.log('✗ אחרי --account כותבים 2 או 3.'); process.exit(1); }
+  main(process.argv.includes('--check'), { account }).catch((e) => {
     if (e instanceof Stop) say('✗ ' + e.message);
     else say('✗ שגיאה לא צפויה. כתוב ל-Claude "נכשל", והוא יראה את הסיבה ביומן.', '✗ ' + describe(e) + ' @ ' + String(e?.stack).split('\n').slice(1, 4).map((l) => l.match(/[\w-]+\.mjs:\d+|node:[\w/]+:\d+/)?.[0]).join(' < '));
     process.exitCode = 1;

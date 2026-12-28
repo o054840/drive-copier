@@ -27,7 +27,8 @@ export const isLimit = (e) => e?.status === 429 || /rateLimit|dailyLimit|downloa
 export function explain(e, details = true) {
   const r = e?.reason || '';
   const s = e?.status;
-  if (isLimit(e)) return 'Google הגבילה זמנית את ההעתקות. זו לא בעיית הרשאה – כדאי לנסות שוב מאוחר יותר';
+  if (isLimit(e)) return `Google הגבילה זמנית את ההעתקה${e.detail ? `, ${e.detail}` : ''} [${r || s}]`;
+  if (r === 'otherAccountDoc') return 'זה מסמך Google מחשבון אחר, ואי אפשר להעביר אותו ישירות. שתף אותו עם החשבון הראשי ונסה שוב';
   if (r === 'cannotCopyFile') return 'בעל הקובץ חסם העתקה של הקובץ הזה';
   if (/storageQuotaExceeded|quotaExceeded/i.test(r)) return 'אין מספיק מקום פנוי בדרייב שלך';
   if (r === 'badDownload' || r === 'badChecksum' || r === 'uploadFailed') return 'ההעברה נקטעה באמצע – כדאי לנסות שוב';
@@ -118,14 +119,21 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
     }
   }
 
+  const media = async (id, from, to, rk, patient) => {
+    try {
+      const res = await send(withQuery(`${API}/files/${id}`, { alt: 'media' }), { headers: { Range: `bytes=${from}-${to}` }, rk: key(id, rk), patient });
+      return new Uint8Array(await res.arrayBuffer());
+    } catch (e) { throw Object.assign(e, { detail: 'וגם ההורדה מוגבלת' }); }
+  };
+
   /** דרך חלופית: מוריד ומעלה חלק אחר חלק. התוכן עובר בזיכרון בלבד ולא נשמר בשרת */
-  async function transfer(f, name, parent, rk, patient) {
+  async function transfer(f, name, parent, rk, patient, readPart = media) {
     const size = Number(f.size);
     const start = await send(withQuery(UPLOAD + '/files', { uploadType: 'resumable', fields: 'id,name,webViewLink,md5Checksum' }), {
       method: 'POST', patient,
       headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': f.mimeType, 'X-Upload-Content-Length': String(size) },
       body: JSON.stringify({ name, mimeType: f.mimeType, parents: [parent] }),
-    });
+    }).catch((e) => { throw Object.assign(e, { detail: 'וגם ההעלאה לדרייב שלך מוגבלת' }); });
     const session = start.headers.get('location');
     let pos = 0;
     let stuck = 0;
@@ -133,8 +141,7 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
       let part = new Uint8Array(0);
       if (size) {
         const end = Math.min(pos + CHUNK, size) - 1;
-        const res = await send(withQuery(`${API}/files/${f.id}`, { alt: 'media' }), { headers: { Range: `bytes=${pos}-${end}` }, rk, patient });
-        part = new Uint8Array(await res.arrayBuffer());
+        part = await readPart(f.id, pos, end, rk, patient);
         if (part.length !== end - pos + 1) throw new DriveError(0, 'badDownload');
       }
       const r = await putPart(session, part, pos, size);
@@ -156,9 +163,14 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
   const canTransfer = (f) => f.size != null && !f.mimeType.startsWith('application/vnd.google-apps.') && f.capabilities?.canDownload !== false;
 
   /** העתקה רגילה, ואם Google מגבילה העתקות – הורדה והעלאה */
-  async function copy(f, name, parent, rk, patient = false) {
+  async function copy(f, name, parent, rk, patient = false, reader = null) {
     if (f.capabilities?.canCopy === false) throw new DriveError(403, 'cannotCopyFile');
     const other = canTransfer(f);
+    // הקובץ פתוח רק לחשבון אחר שחובר: הוא מוריד, והחשבון הראשי מעלה אליו
+    if (reader) {
+      if (!other) throw new DriveError(403, f.capabilities?.canDownload === false ? 'cannotCopyFile' : 'otherAccountDoc');
+      return { ...(await transfer(f, name, parent, rk, patient, reader.media)), otherAccount: true };
+    }
     if (!other || now() >= copyBlockedUntil) {
       try {
         return await request(`/files/${f.id}/copy`, {
@@ -166,16 +178,21 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
           patient: patient && !other, tries: other ? 2 : 6,
         });
       } catch (e) {
-        if (!other || !isLimit(e)) throw e;
+        if (!isLimit(e)) throw e;
+        if (!other) {
+          const why = f.capabilities?.canDownload === false ? 'ובעל הקובץ חסם הורדה' : 'ואת סוג הקובץ הזה אי אפשר להוריד ולהעלות';
+          throw Object.assign(e, { detail: why });
+        }
         copyBlockedUntil = now() + 10 * 60_000; // שאר הקבצים עוברים ישר לדרך החלופית
       }
     }
-    return { ...(await transfer(f, name, parent, key(f.id, rk), patient)), transferred: true };
+    return { ...(await transfer(f, name, parent, rk, patient)), transferred: true };
   }
 
   return {
     getFile: (id, rk) => request(`/files/${id}`, { query: { fields: FIELDS }, rk: key(id, rk) }),
     copy,
+    media,
     mkdir: (name, parent) => request('/files', { method: 'POST', query: { fields: 'id,name,webViewLink' }, body: { name, mimeType: FOLDER, parents: [parent] } }),
     async list(folderId, rk) {
       const out = [];
@@ -199,21 +216,32 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
 }
 
 /** מעתיק קישור אחד. מחזיר {name, ok, url, done, failed, errors, error} */
-export async function copyLink(drive, link, destId) {
+export async function copyLink(drive, link, destId, others = []) {
+  let src = drive; // החשבון שקורא את המקור
+  let reader = null;
+  const open = async (id, rk) => {
+    try { return await src.getFile(id, rk); } catch (e) {
+      if (reader || isLimit(e) || ![403, 404].includes(e.status)) throw e;
+      for (const o of others) {
+        try { const f = await o.getFile(id, rk); src = reader = o; return f; } catch { /* גם לחשבון הזה אין גישה */ }
+      }
+      throw e;
+    }
+  };
   const r = { name: link.url || link.id, ok: false, url: null, done: 0, failed: 0, errors: [] };
   try {
     let rk = link.resourceKey;
-    let meta = await drive.getFile(link.id, rk);
+    let meta = await open(link.id, rk);
     if (meta.mimeType === SHORTCUT && meta.shortcutDetails?.targetId) {
       rk = meta.shortcutDetails.targetResourceKey;
-      meta = await drive.getFile(meta.shortcutDetails.targetId, rk);
+      meta = await open(meta.shortcutDetails.targetId, rk);
     }
     r.name = meta.name;
     r.id = meta.id;
     r.mimeType = meta.mimeType;
 
     if (meta.mimeType !== FOLDER) {
-      const c = await drive.copy(meta, meta.name, destId, rk);
+      const c = await drive.copy(meta, meta.name, destId, rk, false, reader);
       r.transferred = c.transferred ? 1 : 0;
       r.url = c.webViewLink;
       r.id = c.id;
@@ -231,7 +259,7 @@ export async function copyLink(drive, link, destId) {
     while (queue.length) {
       const f = queue.shift();
       let kids;
-      try { kids = await drive.list(f.id, f.rk); } catch (e) { r.failed++; r.errors.push(`${f.path}: ${explain(e)}`); continue; }
+      try { kids = await src.list(f.id, f.rk); } catch (e) { r.failed++; r.errors.push(`${f.path}: ${explain(e)}`); continue; }
       for (const c of kids) {
         const path = `${f.path}/${c.name}`;
         if (c.mimeType === FOLDER) {
@@ -250,8 +278,8 @@ export async function copyLink(drive, link, destId) {
       while (i < tasks.length) {
         const t = tasks[i++];
         try {
-          const file = t.file || await drive.getFile(t.target, t.rk); // קיצור דרך: מעתיקים את המקור
-          const c = await drive.copy(file, t.name, t.dest, t.rk, true);
+          const file = t.file || await src.getFile(t.target, t.rk); // קיצור דרך: מעתיקים את המקור
+          const c = await drive.copy(file, t.name, t.dest, t.rk, true, reader);
           if (c.transferred) r.transferred = (r.transferred || 0) + 1;
           r.done++;
         } catch (e) {
@@ -308,7 +336,10 @@ export async function main(env = process.env, fetchImpl = fetch) {
     console.log('✗ לא מצאתי קישור של Google Drive בטקסט שהודבק.');
     return 1;
   }
-  const drive = createDrive({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, refreshToken: env.GOOGLE_REFRESH_TOKEN, fetchImpl });
+  const account = (refreshToken) => createDrive({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, refreshToken, fetchImpl });
+  const drive = account(env.GOOGLE_REFRESH_TOKEN);
+  // חשבונות נוספים, לקריאה בלבד: משמשים רק לקבצים שאינם פתוחים לחשבון הראשי
+  const others = [env.GOOGLE_REFRESH_TOKEN_2, env.GOOGLE_REFRESH_TOKEN_3].filter(Boolean).map(account);
   const folderName = (inputs.folder_name || '').trim() || 'הועתק מקישורים';
   let dest;
   try {
@@ -320,7 +351,7 @@ export async function main(env = process.env, fetchImpl = fetch) {
   console.log(`נמצאו ${links.length} קישורים. מעתיק...`);
   const results = [];
   for (const link of links) {
-    const r = await copyLink(drive, link, dest.id);
+    const r = await copyLink(drive, link, dest.id, others);
     results.push(r);
     console.log(`קישור ${results.length}: ${publicStatus(r)}`);
   }

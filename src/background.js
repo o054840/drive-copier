@@ -411,8 +411,12 @@ async function followGithubRun(job, cfg) {
     const r = results?.[0];
     if (!r) throw new Error('הריצה ב-GitHub נכשלה לפני שהתחילה להעתיק. לחץ "פתח ב-GitHub" לפרטים.');
     // התוצאה כבר אצלנו – הריצה נמחקת מ-GitHub. כישלון אמיתי נשאר שם לבירור (בלי שמות וקישורים)
-    if (!r.error || r.retryLater) {
-      await deleteRun(cfg, job.ghRunId).then(() => { job.ghRunUrl = null; }, () => {});
+    if (r.error) job.ghOldRuns = [...(job.ghOldRuns || []), job.ghRunId];
+    else {
+      const ids = [...(job.ghOldRuns || []), job.ghRunId]; // גם הניסיונות הקודמים של אותו קובץ
+      await Promise.all(ids.map((id) => deleteRun(cfg, id).catch(() => {})));
+      job.ghOldRuns = [];
+      job.ghRunUrl = null;
     }
     job.name = r.name;
     job.isFolder = !!r.isFolder;
@@ -430,7 +434,7 @@ async function followGithubRun(job, cfg) {
       job.ghRunId = null;
       job.notBefore = Date.now() + RETRY_EVERY;
       const at = new Date(job.notBefore).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
-      job.message = `Google הגבילה זמנית את ההעתקות. אנסה שוב לבד ב-${at}`;
+      job.message = `${r.error}. אנסה שוב לבד ב-${at}`;
       scheduleRetry(job);
       return save(true);
     }

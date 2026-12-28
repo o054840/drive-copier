@@ -253,6 +253,7 @@ test('שיטת GitHub: טוקן שגוי נדחה, טוקן נכון – שלי�
   listeners.alarm[0]();
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(gh.dispatched.length, 2, 'לא מנסים לפני הזמן');
+  assert.equal(gh.deleted, 1, 'ריצה שלא הצליחה נשארת לבירור');
   await send({ type: 'cancel', jobId: j.id });
   await send({ type: 'setGithub', token: '' });
 });

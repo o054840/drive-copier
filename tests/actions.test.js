@@ -180,3 +180,26 @@ test('העברה: קובץ ריק עובד, עותק פגום נזרק, וקוב
   assert.equal(r.retryLater, true);
   assert.equal(locked.transfers + locked.ranges.length, 0);
 });
+
+test('הודעת ההגבלה אומרת אם נוסתה הורדה ומה חסם אותה', async () => {
+  const locked = transferServer(Buffer.from('abc'), { canDownload: false });
+  assert.match((await copyLink(locked.drive, { id: 'src' }, 'd')).publicError, /חסם הורדה \[userRateLimitExceeded\]/);
+  const s = transferServer(Buffer.from('abc'));
+  const drive = createDrive({ clientId: 'i', clientSecret: 's', refreshToken: 'good', wait: async () => {}, fetchImpl: async (u, o) => (String(u).includes('alt=media')
+    ? res(403, { error: { errors: [{ reason: 'downloadQuotaExceeded' }] } }) : s.fetch(u, o)) });
+  assert.match((await copyLink(drive, { id: 'src' }, 'd')).publicError, /וגם ההורדה מוגבלת \[downloadQuotaExceeded\]/);
+});
+
+test('קובץ שפתוח רק לחשבון הנוסף: הוא מוריד, והחשבון הראשי מעלה', async () => {
+  const s = transferServer(Buffer.from('שלום'));
+  const make = (refreshToken, fetchImpl) => createDrive({ clientId: 'i', clientSecret: 's', refreshToken, fetchImpl, wait: async () => {} });
+  const reads = [];
+  const mainAcc = make('a', async (u, o) => (/\/drive\/v3\/files\/src/.test(String(u)) && !String(u).includes('/upload') ? res(404, { error: { errors: [{ reason: 'notFound' }] } }) : s.fetch(u, o)));
+  const second = make('b', async (u, o = {}) => { reads.push(o.method || 'GET'); return s.fetch(u, o); });
+  assert.equal((await copyLink(mainAcc, { id: 'src' }, 'd')).ok, false, 'בלי חשבון נוסף אין גישה');
+  const r = await copyLink(mainAcc, { id: 'src' }, 'd', [second]);
+  assert.equal(r.ok, true, r.error);
+  assert.equal(Buffer.from(s.got).toString(), 'שלום');
+  assert.equal(s.copies, 0);
+  assert.deepEqual([...new Set(reads.slice(1))], ['GET'], 'בחשבון הנוסף רק קוראים');
+});

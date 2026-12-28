@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "העתקה לדרייב שלי",
   "short_name": "העתק לדרייב",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "מעתיק קבצים ותיקיות מכל קישור של Google Drive ישר לדרייב שלך, בלי להוריד ובלי לפתוח.",
   "icons": {
     "16": "icons/icon16.png",
