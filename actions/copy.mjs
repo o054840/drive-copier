@@ -18,6 +18,13 @@ const FOLDER = 'application/vnd.google-apps.folder';
 const SHORTCUT = 'application/vnd.google-apps.shortcut';
 const FIELDS = 'id,name,mimeType,size,md5Checksum,resourceKey,webViewLink,shortcutDetails(targetId,targetMimeType,targetResourceKey),capabilities(canCopy,canDownload)';
 const PARALLEL = 6;
+// מסמכי Google אי אפשר להוריד כמו שהם: מייצאים לקובץ Office, ו-Google הופכת אותו בחזרה למסמך
+const OFFICE = 'application/vnd.openxmlformats-officedocument.';
+const EXPORT = {
+  'application/vnd.google-apps.document': OFFICE + 'wordprocessingml.document',
+  'application/vnd.google-apps.spreadsheet': OFFICE + 'spreadsheetml.sheet',
+  'application/vnd.google-apps.presentation': OFFICE + 'presentationml.presentation',
+};
 const PATIENCE = 60 * 60_000; // כמה זמן לחכות להגבלת קצב באמצע תיקייה, במקום לוותר על קבצים
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -34,7 +41,8 @@ export function explain(e, details = true) {
     return `הקובץ הזה הורד יותר מדי פעמים ו-Google חסמה זמנית את ההעתקה, ${why}. בדרך כלל זה משתחרר תוך 24 שעות [${r}]`;
   }
   if (isLimit(e)) return `Google הגבילה זמנית את ההעתקה${e.detail ? `, ${e.detail}` : ''} [${r || s}]`;
-  if (r === 'otherAccountDoc') return 'זה מסמך Google מחשבון אחר, ואי אפשר להעביר אותו ישירות. שתף אותו עם החשבון הראשי ונסה שוב';
+  if (r === 'otherAccountDoc') return 'סוג הקובץ הזה פתוח רק לחשבון הנוסף, ואי אפשר להעביר אותו ישירות. שתף אותו עם החשבון הראשי ונסה שוב';
+  if (r === 'exportSizeLimitExceeded') return 'מסמך Google גדול מדי להעברה מהחשבון הנוסף. שתף אותו עם החשבון הראשי ונסה שוב';
   if (r === 'cannotCopyFile') return 'בעל הקובץ חסם העתקה של הקובץ הזה';
   if (/storageQuotaExceeded|quotaExceeded/i.test(r)) return 'אין מספיק מקום פנוי בדרייב שלך';
   if (r === 'badDownload' || r === 'badChecksum' || r === 'uploadFailed') return 'ההעברה נקטעה באמצע – כדאי לנסות שוב';
@@ -133,12 +141,12 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
   };
 
   /** דרך חלופית: מוריד ומעלה חלק אחר חלק. התוכן עובר בזיכרון בלבד ולא נשמר בשרת */
-  async function transfer(f, name, parent, rk, patient, readPart = media) {
+  async function transfer(f, name, parent, rk, patient, readPart = media, saveAs = f.mimeType) {
     const size = Number(f.size);
     const start = await send(withQuery(UPLOAD + '/files', { uploadType: 'resumable', fields: 'id,name,webViewLink,md5Checksum' }), {
       method: 'POST', patient,
       headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': f.mimeType, 'X-Upload-Content-Length': String(size) },
-      body: JSON.stringify({ name, mimeType: f.mimeType, parents: [parent] }),
+      body: JSON.stringify({ name, mimeType: saveAs, parents: [parent] }),
     }).catch((e) => { throw Object.assign(e, { detail: 'וגם ההעלאה לדרייב שלך מוגבלת' }); });
     const session = start.headers.get('location');
     // אם מכסת ההורדה נגמרה בממשק לתוכנות – מורידים מדף ההורדה הרגיל, כמו בדפדפן
@@ -188,7 +196,13 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
     const other = canTransfer(f);
     // הקובץ פתוח רק לחשבון אחר שחובר: הוא מוריד, והחשבון הראשי מעלה אליו
     if (reader) {
-      if (!other) throw new DriveError(403, f.capabilities?.canDownload === false ? 'cannotCopyFile' : 'otherAccountDoc');
+      if (f.capabilities?.canDownload === false) throw new DriveError(403, 'cannotCopyFile');
+      if (EXPORT[f.mimeType]) {
+        const bytes = await reader.exportDoc(f.id, EXPORT[f.mimeType], rk);
+        const part = async (_id, from, to) => bytes.subarray(from, to + 1);
+        return { ...(await transfer({ id: f.id, size: bytes.length, mimeType: EXPORT[f.mimeType] }, name, parent, rk, patient, part, f.mimeType)), otherAccount: true };
+      }
+      if (!other) throw new DriveError(403, 'otherAccountDoc');
       return { ...(await transfer(f, name, parent, rk, patient, reader.media)), otherAccount: true };
     }
     if (!other || now() >= copyBlockedUntil) {
@@ -213,6 +227,7 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
     getFile: (id, rk) => request(`/files/${id}`, { query: { fields: FIELDS }, rk: key(id, rk) }),
     copy,
     media,
+    exportDoc: async (id, mimeType, rk) => new Uint8Array(await (await send(withQuery(`${API}/files/${id}/export`, { mimeType }), { rk: key(id, rk) })).arrayBuffer()),
     whoami: async () => (await request('/about', { query: { fields: 'user(permissionId)' } })).user.permissionId,
     mkdir: (name, parent) => request('/files', { method: 'POST', query: { fields: 'id,name,webViewLink' }, body: { name, mimeType: FOLDER, parents: [parent] } }),
     async list(folderId, rk) {
@@ -241,7 +256,16 @@ export async function copyLink(drive, link, destId, others = []) {
   let src = drive; // החשבון שקורא את המקור
   let reader = null;
   const open = async (id, rk) => {
-    try { return await src.getFile(id, rk); } catch (e) {
+    try {
+      const f = await src.getFile(id, rk);
+      if (reader || f.mimeType === FOLDER || f.capabilities?.canDownload !== false) return f;
+      // לחשבון הראשי מותר רק לצפות. אם בעל הקובץ הרשה לחשבון הנוסף להוריד – משתמשים בו
+      for (const o of others) {
+        const g = await o.getFile(id, rk).catch(() => null);
+        if (g && g.capabilities?.canDownload !== false && g.capabilities?.canCopy !== false) { src = reader = o; return g; }
+      }
+      return f;
+    } catch (e) {
       if (reader || isLimit(e) || ![403, 404].includes(e.status)) throw e;
       for (const o of others) {
         try { const f = await o.getFile(id, rk); src = reader = o; return f; } catch { /* גם לחשבון הזה אין גישה */ }
@@ -264,6 +288,7 @@ export async function copyLink(drive, link, destId, others = []) {
     if (meta.mimeType !== FOLDER) {
       const c = await drive.copy(meta, meta.name, destId, rk, false, reader);
       r.transferred = c.transferred ? 1 : 0;
+      r.otherAccount = !!c.otherAccount;
       r.url = c.webViewLink;
       r.id = c.id;
       r.done = 1;
@@ -322,6 +347,7 @@ export async function copyLink(drive, link, destId, others = []) {
 /** מצב של קישור אחד, בלי שום פרט מזהה */
 export function publicStatus(r) {
   if (r.error) return `✗ ${r.publicError}`;
+  if (!r.isFolder && r.otherAccount) return '✓ הועתק (דרך החשבון הנוסף)';
   if (!r.isFolder) return r.transferred ? '✓ הועתק (בהורדה והעלאה, כי Google הגבילה העתקות)' : '✓ הועתק';
   return `${r.ok ? '✓' : '⚠'} הועתקו ${r.done} קבצים${r.failed ? `, ${r.failed} נכשלו` : ''}`;
 }
@@ -334,7 +360,7 @@ export function summaryMarkdown(results) {
     '|---|---|',
     ...results.map((r, n) => `| ${n + 1} | ${publicStatus(r)} |`),
     '',
-    'הקבצים נמצאים בתיקיית היעד בדרייב שלך. שמות וקישורים לא מוצגים כאן, כי הדף הזה גלוי לכולם.',
+    (results.some((r) => r.done) ? 'הקבצים נמצאים בתיקיית היעד בדרייב שלך. ' : '') + 'שמות וקישורים לא מוצגים כאן, כי הדף הזה גלוי לכולם.',
     '',
   ].join('\n');
 }
@@ -372,6 +398,15 @@ async function checkLinks(env, links, fetchImpl, full) {
       f = await drive.getFile(link.id, link.resourceKey);
       console.log(`קישור ${n}: ✓ יש גישה | העתקה מותרת: ${f.capabilities?.canCopy} | הורדה מותרת: ${f.capabilities?.canDownload} | ${f.size ? Math.ceil(f.size / 1048576) + 'MB' : 'בלי גודל'}`);
     } catch (e) { console.log(`קישור ${n}: ✗ ${explain(e, false)}`); }
+    for (const [i, t] of [env.GOOGLE_REFRESH_TOKEN_2, env.GOOGLE_REFRESH_TOKEN_3].entries()) {
+      if (!t) continue;
+      const o = createDrive({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, refreshToken: t, fetchImpl });
+      try {
+        const g = await o.getFile(link.id, link.resourceKey);
+        const got = EXPORT[g.mimeType] ? await o.exportDoc(link.id, EXPORT[g.mimeType], link.resourceKey) : g.size ? await o.media(link.id, 0, 1023, link.resourceKey) : [];
+        console.log(`קישור ${n}: חשבון נוסף ${i + 2}: ✓ יש גישה${got.length ? ' והקובץ יורד' : ''}`);
+      } catch (e) { console.log(`קישור ${n}: חשבון נוסף ${i + 2}: ✗ ${e.reason || e.status}`); }
+    }
     try {
       const part = await drive.media(link.id, 0, full ? Math.min(CHUNK, Number(f?.size) || 1024) - 1 : 1023, link.resourceKey);
       console.log(`קישור ${n}: הורדה דרך הממשק לתוכנות: ✓ (${part.length})`);

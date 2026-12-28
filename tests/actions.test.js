@@ -247,3 +247,28 @@ test('מכסת ההורדה נגמרה בממשק: יורד מדף ההורדה 
     assert.ok(Buffer.from(s.got).equals(data), 'התוכן זהה');
   }
 });
+
+test('חשבון נוסף: מסמך Google עובר דרך ייצוא ונשאר מסמך, וקובץ שהראשי רק צופה בו יורד מהנוסף', async () => {
+  const DOC = 'application/vnd.google-apps.document';
+  const make = (refreshToken, fetchImpl) => createDrive({ clientId: 'i', clientSecret: 's', refreshToken, fetchImpl, wait: async () => {} });
+  const s = transferServer(Buffer.from('docx-bytes'));
+  let meta = null;
+  const up = async (u, o) => { if (String(u).includes('/upload/')) { meta = JSON.parse(o.body); return s.fetch(u, { ...o, body: JSON.stringify({ name: 'גדול.bin' }) }); } return s.fetch(u, o); };
+  const mainAcc = make('a', async (u, o) => (/\/drive\/v3\/files\/src/.test(String(u)) && !String(u).includes('/upload') ? res(404, { error: {} }) : up(u, o)));
+  const second = make('b', async (u, o) => {
+    if (String(u).includes('oauth2')) return s.fetch(u, o);
+    if (String(u).includes('/export')) return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array(Buffer.from('docx-bytes')).buffer };
+    return res(200, { id: 'src', name: 'מסמך', mimeType: DOC, capabilities: { canCopy: true, canDownload: true } });
+  });
+  const r = await copyLink(mainAcc, { id: 'src' }, 'd', [second]);
+  assert.equal(r.ok, true, r.error);
+  assert.equal(meta.mimeType, DOC, 'נשמר כמסמך Google');
+  assert.equal(Buffer.from(s.got).toString(), 'docx-bytes');
+
+  const v = transferServer(Buffer.from('abc'), { canDownload: false });
+  const full = transferServer(Buffer.from('abc'));
+  const viewer = make('a', v.fetch);
+  assert.equal((await copyLink(viewer, { id: 'src' }, 'd', [make('b', full.fetch)])).otherAccount, true);
+  assert.equal(full.transfers, 0, 'ההעלאה רק מהחשבון הראשי');
+  assert.equal((await copyLink(make('a', v.fetch), { id: 'src' }, 'd', [make('b', v.fetch)])).ok, false, 'חסום לכולם – נשאר חסום');
+});
