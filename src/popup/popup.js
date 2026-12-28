@@ -232,6 +232,7 @@ function renderJob(j) {
     case 'queued':
     case 'running':
       if (j.status === 'queued' && j.notBefore) acts.append(btn('נסה עכשיו', () => send('retry', { jobId: j.id }), 'btn small primary'));
+      if (j.status === 'queued' && j.notBefore) acts.append(btn('הורד דרך הדפדפן', () => send('downloadSource', { jobId: j.id })));
       acts.append(btn('ביטול', () => send('cancel', { jobId: j.id })));
       break;
     case 'done':
@@ -249,6 +250,7 @@ function renderJob(j) {
     case 'error':
     case 'cancelled':
       acts.append(btn('נסה שוב', () => send('retry', { jobId: j.id }), 'btn small primary'));
+      if (j.status === 'error') acts.append(btn('הורד דרך הדפדפן', () => send('downloadSource', { jobId: j.id })));
       break;
   }
   if (j.ghRunUrl) acts.append(btn('פתח ב-GitHub', () => chrome.tabs.create({ url: j.ghRunUrl })));

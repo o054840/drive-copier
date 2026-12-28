@@ -27,7 +27,7 @@ export const isLimit = (e) => e?.status === 429 || /rateLimit|dailyLimit|downloa
 export function explain(e, details = true) {
   const r = e?.reason || '';
   const s = e?.status;
-  if (r === 'downloadQuotaExceeded') return `הקובץ הזה הורד יותר מדי פעמים, ו-Google חסמה זמנית גם העתקה וגם הורדה שלו לכולם. בדרך כלל זה משתחרר תוך 24 שעות [${r}]`;
+  if (r === 'downloadQuotaExceeded') return `הקובץ הזה הורד יותר מדי פעמים, ו-Google חסמה זמנית את ההעתקה ואת ההורדה מהשרת. אפשר לנסות להוריד דרך הדפדפן, או לחכות (בדרך כלל עד 24 שעות) [${r}]`;
   if (isLimit(e)) return `Google הגבילה זמנית את ההעתקה${e.detail ? `, ${e.detail}` : ''} [${r || s}]`;
   if (r === 'otherAccountDoc') return 'זה מסמך Google מחשבון אחר, ואי אפשר להעביר אותו ישירות. שתף אותו עם החשבון הראשי ונסה שוב';
   if (r === 'cannotCopyFile') return 'בעל הקובץ חסם העתקה של הקובץ הזה';

@@ -780,6 +780,16 @@ const handlers = {
     return {};
   },
   async download({ jobId }) { startDownload(jobId); return {}; },
+  // הורדת קובץ המקור דרך הדפדפן, עם החשבון שמחובר בו – כמו לחיצה על "הורדה" בדרייב
+  async downloadSource({ jobId }) {
+    const j = findJob(jobId);
+    if (!j) return {};
+    const key = j.resourceKey ? `&resourcekey=${encodeURIComponent(j.resourceKey)}` : '';
+    const { exportFormat } = await getSettings();
+    const mime = j.mimeType || `application/vnd.google-apps.${j.kind}`;
+    chrome.tabs.create({ url: j.isFolder || j.kind === 'folder' ? j.sourceUrl : browserDownloadUrl(j.sourceId, mime, exportFormat) + key });
+    return {};
+  },
   async open({ jobId }) { const j = findJob(jobId); if (j) openJob(j); return {}; },
   async openDest() {
     const id = await getDestFolder();

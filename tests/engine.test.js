@@ -112,6 +112,7 @@ const area = (name) => ({
 const notifications = [];
 const downloads = [];
 const alarms = [];
+const tabs = [];
 globalThis.chrome = {
   runtime: {
     getManifest: () => ({ oauth2: { client_id: 'test.apps.googleusercontent.com' } }),
@@ -127,7 +128,7 @@ globalThis.chrome = {
   alarms: { create: (name, o) => alarms.push({ name, ...o }), onAlarm: ev('alarm') },
   commands: { onCommand: ev('cmd') },
   scripting: { executeScript: async () => [] },
-  tabs: { create() {} },
+  tabs: { create: (o) => tabs.push(o.url) },
 };
 
 await import('../src/background.js');
@@ -256,4 +257,10 @@ test('שיטת GitHub: טוקן שגוי נדחה, טוקן נכון – שלי�
   assert.equal(gh.deleted, 1, 'ריצה שלא הצליחה נשארת לבירור');
   await send({ type: 'cancel', jobId: j.id });
   await send({ type: 'setGithub', token: '' });
+});
+
+test('הורדת המקור דרך הדפדפן: פותחת את קישור ההורדה הרגיל של Google', async () => {
+  const j = jobs().find((x) => x.sourceId === LOCKED);
+  await send({ type: 'downloadSource', jobId: j.id });
+  assert.equal(tabs.at(-1), `https://drive.usercontent.google.com/download?id=${LOCKED}&export=download`);
 });
