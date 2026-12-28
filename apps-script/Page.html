@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  :root { --blue:#1a73e8; --green:#188038; --red:#d93025; --amber:#b06000; --line:#e0e3e7; --muted:#5f6368; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI",Arial,sans-serif; background:#f6f8fb; color:#202124; font-size:15px; }
+  .wrap { max-width:640px; margin:0 auto; padding:20px 14px 60px; }
+  header { display:flex; align-items:center; gap:10px; margin-bottom:14px; }
+  header h1 { font-size:21px; margin:0; flex:1; }
+  .muted { color:var(--muted); font-size:13px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  textarea { width:100%; min-height:90px; border:1px solid var(--line); border-radius:10px; padding:10px; font:inherit; direction:ltr; text-align:right; resize:vertical; }
+  textarea:placeholder-shown { direction:rtl; }
+  .row { display:flex; align-items:center; gap:8px; margin-top:10px; }
+  .spacer { flex:1; }
+  button, .btn { font:inherit; font-weight:600; border-radius:999px; padding:8px 18px; cursor:pointer; border:1px solid var(--line); background:#fff; color:var(--blue); text-decoration:none; display:inline-block; }
+  button.primary { background:var(--blue); color:#fff; border-color:var(--blue); }
+  button:disabled { opacity:.5; cursor:default; }
+  .small { padding:4px 12px; font-size:13px; }
+  .err { color:var(--red); font-size:14px; margin-top:8px; }
+  .job { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:8px; }
+  .job-top { display:flex; gap:8px; align-items:center; }
+  .name { font-weight:600; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .name.url { direction:ltr; text-align:right; font-weight:400; color:var(--muted); font-size:13px; }
+  .pill { font-size:12px; font-weight:600; padding:2px 10px; border-radius:99px; white-space:nowrap; }
+  .queued,.cancelled { background:#f1f3f4; color:var(--muted); }
+  .running { background:#e8f0fe; color:#1557b0; }
+  .done { background:#e6f4ea; color:var(--green); }
+  .partial { background:#fef7e0; color:var(--amber); }
+  .error { background:#fce8e6; color:var(--red); }
+  .msg { font-size:13px; color:var(--muted); margin-top:4px; }
+  .bar { height:5px; background:#eceff3; border-radius:9px; overflow:hidden; margin-top:8px; }
+  .bar i { display:block; height:100%; width:35%; background:var(--blue); border-radius:9px; animation:m 1.1s ease-in-out infinite; }
+  @keyframes m { from { margin-right:-35%; } to { margin-right:100%; } }
+  details { font-size:13px; margin-top:6px; } summary { color:var(--red); cursor:pointer; }
+  .acts { margin-top:8px; display:flex; gap:6px; flex-wrap:wrap; }
+  .empty { text-align:center; color:var(--muted); padding:20px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span style="font-size:28px">📥</span>
+    <h1>העתקה לדרייב שלי</h1>
+    <a id="dest" class="btn small" href="#" target="_blank" hidden>📂 תיקיית היעד</a>
+  </header>
+  <div class="muted" id="who" style="margin:-8px 0 12px">הכול רץ בשרתי Google: אפשר לסגור את הדף, וההעתקה תמשיך.</div>
+
+  <div class="card">
+    <textarea id="input" placeholder="הדבק כאן קישור של דרייב, או כמה קישורים יחד..."></textarea>
+    <div class="row">
+      <span id="count" class="muted"></span><span class="spacer"></span>
+      <button id="go" class="primary">העתק לדרייב</button>
+    </div>
+    <div id="err" class="err" hidden></div>
+  </div>
+
+  <div class="row" style="margin:4px 2px 8px">
+    <b class="muted">פעולות אחרונות</b><span class="spacer"></span>
+    <button id="clear" class="small">נקה מה שהסתיים</button>
+  </div>
+  <div id="jobs"></div>
+</div>
+
+<script>
+  var KEY = <?!= JSON.stringify(key) ?>;
+  var $ = function (id) { return document.getElementById(id); };
+  var LABEL = { queued:'בתור', running:'בתהליך', done:'הושלם', partial:'הושלם חלקית', error:'נכשל', cancelled:'בוטל' };
+  var timer = null;
+
+  function call(fn, args, ok) {
+    var r = google.script.run.withSuccessHandler(ok).withFailureHandler(function (e) { showErr(e.message || e); schedule(10000); });
+    r[fn].apply(r, [KEY].concat(args || []));
+  }
+  function showErr(m) { $('err').textContent = m; $('err').hidden = false; }
+
+  function render(st) {
+    if (st.destUrl) { $('dest').href = st.destUrl; $('dest').hidden = false; }
+    if (st.email) $('who').textContent = 'שומר לדרייב של ' + st.email + ' · הכול רץ בשרתי Google: אפשר לסגור את הדף, וההעתקה תמשיך.';
+    var box = $('jobs');
+    box.innerHTML = '';
+    if (!st.jobs.length) box.innerHTML = '<div class="empty">עדיין לא הועתק כלום.</div>';
+    st.jobs.forEach(function (j) {
+      var el = document.createElement('div');
+      el.className = 'job';
+      el.innerHTML = '<div class="job-top"><span></span><div class="name"></div><span class="pill"></span></div><div class="msg"></div>';
+      el.querySelector('span').textContent = j.isFolder ? '📁' : '📄';
+      var n = el.querySelector('.name');
+      n.textContent = j.name || j.link || '';
+      if (!j.name) n.className += ' url';
+      var p = el.querySelector('.pill');
+      p.className = 'pill ' + j.status;
+      p.textContent = LABEL[j.status] || j.status;
+      el.querySelector('.msg').textContent = j.msg || '';
+      if (j.status === 'running' || j.status === 'queued') el.insertAdjacentHTML('beforeend', '<div class="bar"><i></i></div>');
+      if (j.errors && j.errors.length) {
+        var d = document.createElement('details');
+        d.innerHTML = '<summary>' + j.failed + ' קבצים לא הועתקו – פרטים</summary><ul></ul>';
+        j.errors.forEach(function (e) { var li = document.createElement('li'); li.textContent = e.p + ' – ' + e.m; d.querySelector('ul').appendChild(li); });
+        el.appendChild(d);
+      }
+      var acts = document.createElement('div');
+      acts.className = 'acts';
+      if (j.url) { var a = document.createElement('a'); a.className = 'btn small'; a.href = j.url; a.target = '_blank'; a.textContent = j.isFolder ? 'פתח את התיקייה' : 'פתח בדרייב'; acts.appendChild(a); }
+      if (j.status === 'running' || (j.status === 'queued' && j.id.indexOf('in_') !== 0)) {
+        var c = document.createElement('button'); c.className = 'small'; c.textContent = 'ביטול';
+        c.onclick = function () { call('cancelJob', [j.id], render); };
+        acts.appendChild(c);
+      }
+      if (acts.children.length) el.appendChild(acts);
+      box.appendChild(el);
+    });
+    var active = st.jobs.some(function (j) { return j.status === 'queued' || j.status === 'running'; });
+    schedule(active ? 1500 : 15000, active);
+  }
+
+  // כשיש עבודה – הדף "דוחף" את המנוע; כשאין – רק בודק מצב מדי פעם
+  function schedule(ms, active) {
+    clearTimeout(timer);
+    timer = setTimeout(function () { call(active ? 'work' : 'getStatus', [], render); }, ms);
+  }
+
+  $('input').oninput = function () {
+    $('err').hidden = true;
+    var n = ($('input').value.match(/https?:\/\/(drive|docs)\.google\.com\S*/g) || []).length;
+    $('count').textContent = n ? (n === 1 ? 'זוהה קישור אחד' : 'זוהו ' + n + ' קישורים') : '';
+  };
+  $('go').onclick = function () {
+    var text = $('input').value;
+    if (!text.trim()) return;
+    $('go').disabled = true;
+    google.script.run
+      .withSuccessHandler(function (st) { $('go').disabled = false; $('input').value = ''; $('count').textContent = ''; render(st); })
+      .withFailureHandler(function (e) { $('go').disabled = false; showErr(e.message || e); })
+      .addLinks(KEY, text);
+  };
+  $('clear').onclick = function () { call('clearFinished', [], render); };
+
+  call('getStatus', [], render);
+</script>
+</body>
+</html>

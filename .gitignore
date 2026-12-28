@@ -1,0 +1,8 @@
+node_modules/
+.clasprc.json
+*.log
+
+# פרטים אישיים – לא עולים ל-GitHub
+src/lib/local-key.json
+.env*
+*.pem

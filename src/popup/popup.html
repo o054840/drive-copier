@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <title>העתקה לדרייב שלי</title>
+  <link rel="stylesheet" href="../ui/common.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="top">
+    <img src="../../icons/icon32.png" alt="" class="logo">
+    <div class="titles">
+      <h1>העתקה לדרייב שלי</h1>
+      <div id="account" class="account muted">בודק חיבור...</div>
+    </div>
+    <button id="openDest" class="icon-btn" title="פתח את תיקיית היעד בדרייב">📂</button>
+    <button id="openOptions" class="icon-btn" title="הגדרות">⚙️</button>
+  </header>
+
+  <main>
+    <!-- הקמה ראשונית: עדיין אין מזהה לקוח -->
+    <section id="setupCard" class="card warn" hidden>
+      <strong>צריך להשלים הקמה חד-פעמית</strong>
+      <p>כדי שהתוסף יוכל להעתיק לדרייב שלך צריך לחבר אותו לחשבון Google. זה לוקח כ-10 דקות, פעם אחת בלבד.</p>
+      <button id="openSetup" class="btn primary">למדריך ההקמה</button>
+    </section>
+
+    <!-- מחובר? -->
+    <section id="signinCard" class="card" hidden>
+      <strong>התחברות לחשבון Google</strong>
+      <p id="signinText">התוסף משתמש בחשבון שמחובר ל-Chrome.</p>
+      <button id="signIn" class="btn primary">התחברות</button>
+    </section>
+
+    <!-- הצעות חכמות: הלשונית הנוכחית / קישור שהועתק ללוח -->
+    <section id="suggestions"></section>
+
+    <section class="card add">
+      <textarea id="input" rows="2" placeholder="הדבק כאן קישור של דרייב, או כמה קישורים יחד..."></textarea>
+      <div class="row">
+        <span id="detected" class="muted small"></span>
+        <span class="spacer"></span>
+        <button id="copyDl" class="btn" title="העתק לדרייב ואז הורד את העותק למחשב">העתק והורד</button>
+        <button id="copy" class="btn primary">העתק לדרייב</button>
+      </div>
+      <div id="addError" class="error small" hidden></div>
+    </section>
+
+    <section>
+      <div class="list-head">
+        <h2>פעולות אחרונות</h2>
+        <button id="clear" class="link-btn">נקה מה שהסתיים</button>
+      </div>
+      <div id="jobs"></div>
+      <div id="empty" class="empty muted">
+        עדיין לא הועתק כלום.<br>
+        קליק ימני על קישור של דרייב ← <b>העתק לדרייב שלי</b><br>
+        או הצבע על קישור ולחץ <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

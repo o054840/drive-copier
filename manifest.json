@@ -1,0 +1,67 @@
+{
+  "manifest_version": 3,
+  "name": "העתקה לדרייב שלי",
+  "short_name": "העתק לדרייב",
+  "version": "1.2.0",
+  "description": "מעתיק קבצים ותיקיות מכל קישור של Google Drive ישר לדרייב שלך, בלי להוריד ובלי לפתוח.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "העתקה לדרייב שלי",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "options_page": "src/options/options.html",
+  "permissions": [
+    "identity",
+    "contextMenus",
+    "storage",
+    "notifications",
+    "downloads",
+    "activeTab",
+    "scripting",
+    "clipboardRead"
+  ],
+  "host_permissions": [
+    "https://www.googleapis.com/*",
+    "https://mail.google.com/*",
+    "https://chat.google.com/*",
+    "https://script.google.com/*",
+    "https://script.googleusercontent.com/*",
+    "https://api.github.com/*",
+    "https://*.actions.githubusercontent.com/*",
+    "https://*.blob.core.windows.net/*"
+  ],
+  "oauth2": {
+    "client_id": "PASTE_YOUR_CLIENT_ID.apps.googleusercontent.com",
+    "scopes": [
+      "https://www.googleapis.com/auth/drive"
+    ]
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "פתיחת חלון התוסף"
+    },
+    "copy-hovered": {
+      "suggested_key": {
+        "default": "Alt+Shift+D"
+      },
+      "description": "העתקת הקישור שמתחת לעכבר (או של הלשונית הנוכחית) לדרייב"
+    }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAiE/V9BVlnk8EWKI6IHXOHO2/dGXYrI+f2Xk6HZ+nnNcbbH2U/XUuN3IEgU6cNd/PiEniglMdC+/vA3i0P+m+ZoK/RbXvFdqCHq3d+fqtZMR3m4GWMKySdosRgg9ttGW58PsmW1moLqG6VD9v+MsDKTu2NN4tFoTy5yuLYnDTSD84g8DxKlaUqA3uf40NT+fcd9l+/2fbzB3NSnoUKjSP8To+TS1tiv/K8PmY43lhNPv9Os2YIpNfZ1PxQgje3EClEw8mbND0TqqiPOQNO+PsjWQFI/7zeCOB2IF5OgG3sNjg7DLqGjhDmYyIzqHyunHu6HQqhDtD/AEB/fI0eTtsHwIDAQAB"
+}

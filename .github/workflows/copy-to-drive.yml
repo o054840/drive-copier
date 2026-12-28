@@ -1,0 +1,48 @@
+name: העתקה לדרייב שלי
+
+on:
+  workflow_dispatch:
+    inputs:
+      links:
+        description: 'הדבק כאן קישור של דרייב (אפשר כמה, מופרדים ברווח)'
+        required: true
+        type: string
+      folder_name:
+        description: 'שם תיקיית היעד בדרייב (אפשר להשאיר ריק)'
+        required: false
+        default: 'הועתק מקישורים'
+        type: string
+      request_id:
+        description: 'מזהה בקשה (התוסף ממלא לבד – אפשר להשאיר ריק)'
+        required: false
+        default: ''
+        type: string
+      reply_key:
+        description: 'מפתח להצפנת התוצאה (התוסף ממלא לבד – אפשר להשאיר ריק)'
+        required: false
+        default: ''
+        type: string
+
+# המאגר ציבורי: שם הריצה, היומן והסיכום גלויים לכולם – לא כותבים בהם קישורים או שמות
+run-name: "${{ inputs.request_id && format('[{0}] ', inputs.request_id) || '' }}העתקה לדרייב"
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: העתקה לדרייב
+        # הקישורים לא מועברים כאן בכוונה: משתני סביבה מודפסים ביומן.
+        # הסקריפט קורא אותם בעצמו מקובץ האירוע (GITHUB_EVENT_PATH)
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: node actions/copy.mjs

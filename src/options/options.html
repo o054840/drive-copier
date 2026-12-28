@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <title>הגדרות – העתקה לדרייב שלי</title>
+  <link rel="stylesheet" href="../ui/common.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="row">
+      <img src="../../icons/icon48.png" alt="" width="40" height="40">
+      <div>
+        <h1>העתקה לדרייב שלי</h1>
+        <div class="muted">הגדרות ומדריך הקמה</div>
+      </div>
+    </header>
+
+    <!-- חשבון -->
+    <section class="card">
+      <h2>חשבון</h2>
+      <div class="row">
+        <div id="accountText" class="spacer">בודק...</div>
+        <button id="signIn" class="btn primary" hidden>התחברות</button>
+        <button id="signOut" class="btn" hidden>התנתקות</button>
+      </div>
+      <p class="muted small">התוסף עובד עם חשבון Google שמחובר לדפדפן Chrome (בפינה הימנית-עליונה של Chrome).</p>
+    </section>
+
+    <!-- חיבור דרך GitHub Actions -->
+    <section class="card setup" id="github">
+      <h2>העתקה דרך GitHub Actions <span class="tag">ההעתקה רצה בשרת של GitHub</span></h2>
+      <div id="ghStatus"></div>
+      <p>התוסף רק שולח את הקישור ל-GitHub, וההעתקה עצמה רצה בשרת שלהם. אחרי שמחברים, כל הדרכים של התוסף (קליק ימני, קיצור מקלדת, הדבקה) משתמשות בשיטה הזו.</p>
+      <ol>
+        <li>פותחים את <a href="https://github.com/settings/personal-access-tokens/new" target="_blank">יצירת טוקן חדש ב-GitHub</a> (Fine-grained token):
+          <ul>
+            <li><b>Token name:</b> לדוגמה <code>drive-copier</code> · <b>Expiration:</b> בוחרים תוקף (אפשר עד שנה)</li>
+            <li><b>Repository access:</b> Only select repositories ← בוחרים <code>drive-copier</code></li>
+            <li><b>Permissions ← Repository permissions ← Actions:</b> בוחרים <b>Read and write</b></li>
+            <li>לוחצים <b>Generate token</b> ומעתיקים את הטוקן (מתחיל ב-<code>github_pat_</code>)</li>
+          </ul>
+        </li>
+        <li>מדביקים כאן ולוחצים "שמור ובדוק":
+          <div class="row" style="margin-top:6px">
+            <input type="text" id="ghRepo" dir="ltr" placeholder="o054840/drive-copier" style="max-width:220px">
+            <input type="password" id="ghToken" dir="ltr" placeholder="github_pat_...">
+            <button id="saveGh" class="btn primary">שמור ובדוק</button>
+          </div>
+        </li>
+      </ol>
+      <p class="muted small">הטוקן נשמר רק במחשב הזה, בתוך התוסף. כדי לחזור לשיטה הקודמת: מוחקים את הטוקן ולוחצים "שמור". בשיטה הזו "הורד למחשב" עובד לקבצים בודדים; תיקייה שלמה מורידים מהדרייב.</p>
+    </section>
+
+    <!-- חיבור דרך Apps Script -->
+    <section class="card setup" id="script">
+      <h2>חיבור דרך Google Apps Script <span class="tag">מומלץ</span></h2>
+      <div id="scriptStatus"></div>
+      <p>הדרך הפשוטה: סקריפט קטן שרץ בחשבון Google שלך ונותן לתוסף גישה לדרייב. לא צריך Google Cloud.</p>
+      <ol>
+        <li><button id="copyScript" class="btn small">📋 העתק את קוד הסקריפט</button></li>
+        <li>פותחים <a href="https://script.google.com/home/projects/create" target="_blank">פרויקט חדש ב-Apps Script</a>, מוחקים את מה שכתוב שם ומדביקים את הקוד. שומרים (<kbd>Ctrl</kbd>+<kbd>S</kbd>).</li>
+        <li>בסרגל העליון בוחרים את הפונקציה <code>authorize</code> ולוחצים <b>הפעלה (Run)</b>.
+          מאשרים את ההרשאות. אם מופיע "Google לא אימתה את האפליקציה", לוחצים <b>מתקדם</b> ואז <b>מעבר אל... (לא בטוח)</b>. זה הסקריפט שלך, ולכן זה תקין.</li>
+        <li>לוחצים <b>פריסה (Deploy)</b> ← <b>פריסה חדשה</b> ← בגלגל השיניים בוחרים <b>אפליקציית אינטרנט (Web app)</b>.<br>
+          <b>הפעלה בתור:</b> אני (Me) · <b>למי יש גישה:</b> כל אחד (Anyone) ← <b>פריסה</b>.</li>
+        <li>מעתיקים את <b>כתובת אפליקציית האינטרנט</b> (שנגמרת ב-<code>/exec</code>) ומדביקים כאן:
+          <div class="row" style="margin-top:6px">
+            <input type="text" id="scriptUrl" dir="ltr" placeholder="https://script.google.com/macros/s/.../exec">
+            <button id="saveScript" class="btn primary">שמור ובדוק חיבור</button>
+          </div>
+        </li>
+      </ol>
+      <p class="muted small">המפתח הסודי נוצר לבד בתוסף, והכפתור מכניס אותו לקוד שמועתק, כך שאין צורך להגדיר אותו. כדי לחזור לחיבור הישיר, מוחקים את הכתובת ולוחצים "שמור".</p>
+    </section>
+
+    <!-- הגדרות -->
+    <section class="card">
+      <h2>היכן לשמור</h2>
+      <label class="field">
+        <span>שם התיקייה בדרייב שלך</span>
+        <div class="row">
+          <input type="text" id="folderName">
+          <button id="openDest" class="btn">פתח בדרייב</button>
+        </div>
+        <small class="muted">כל העותקים נכנסים לתיקייה הזו (בשורש הדרייב). אם היא לא קיימת – היא תיווצר.</small>
+      </label>
+    </section>
+
+    <section class="card">
+      <h2>התנהגות</h2>
+      <label class="check"><input type="checkbox" id="autoDownload">
+        <span>להוריד אוטומטית למחשב כל עותק מיד אחרי ההעתקה</span></label>
+      <label class="check"><input type="checkbox" id="notifications">
+        <span>להציג התראה כשהעתקה מסתיימת</span></label>
+      <label class="field">
+        <span>כשקובץ כבר הועתק בעבר</span>
+        <select id="duplicates">
+          <option value="ask">להתריע ולשאול (מומלץ)</option>
+          <option value="copy">להעתיק שוב בכל מקרה</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>בהורדה של מסמכי Google (Docs, Sheets, Slides) – לשמור בפורמט</span>
+        <select id="exportFormat">
+          <option value="office">Word / Excel / PowerPoint</option>
+          <option value="pdf">PDF</option>
+        </select>
+      </label>
+      <div id="saved" class="saved" hidden>✓ נשמר</div>
+    </section>
+
+    <section class="card">
+      <h2>דרכי הפעלה</h2>
+      <ul class="how">
+        <li><b>קליק ימני</b> על קישור של דרייב ← <b>העתק לדרייב שלי</b>. השורה מופיעה <u>רק</u> על קישורי דרייב, ולא משנה שום דבר אחר בתפריט.</li>
+        <li><b>אתרים עם תפריט קליק ימני משלהם</b> (כמו Google Chat): מצביעים עם העכבר על הקישור ולוחצים
+          <kbd id="kbdCopy">Alt+Shift+D</kbd>. אפשר גם לסמן קישור בטקסט וללחוץ על אותו צירוף.</li>
+        <li><b>חלון התוסף</b> (<kbd id="kbdOpen">Alt+Shift+S</kbd>): מדביקים קישור אחד או רשימה שלמה. החלון גם מזהה לבד קישור שהעתקת ללוח, או את הקובץ שפתוח בלשונית.</li>
+      </ul>
+      <button id="shortcuts" class="btn">שינוי קיצורי המקלדת</button>
+    </section>
+
+    <section class="card">
+      <h2>היסטוריה</h2>
+      <p class="muted">התוסף זוכר אילו קבצים כבר העתקת כדי להתריע על כפילויות.</p>
+      <button id="clearHistory" class="btn">מחיקת ההיסטוריה</button>
+    </section>
+
+    <!-- מדריך הקמה -->
+    <section class="card setup" id="setup">
+      <h2>חיבור ישיר דרך Google Cloud <span class="tag gray">אפשרות חלופית</span></h2>
+      <div id="setupStatus"></div>
+      <p>כדי ש-Google תרשה לתוסף להעתיק לדרייב שלך, יוצרים "מפתח" אישי בחינם. עושים את זה פעם אחת:</p>
+      <ol>
+        <li>נכנסים ל-<a href="https://console.cloud.google.com/projectcreate" target="_blank">Google Cloud Console</a> ויוצרים פרויקט חדש (שם לדוגמה: <code>Drive Copier</code>).</li>
+        <li>מפעילים את <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank">Google Drive API</a> ← לוחצים <b>Enable</b>.</li>
+        <li>נכנסים ל-<a href="https://console.cloud.google.com/auth/overview" target="_blank">Google Auth Platform</a> ← <b>Get started</b>:
+          שם אפליקציה כלשהו, המייל שלך, סוג קהל <b>External</b>, ואישור.</li>
+        <li>בלשונית <b>Audience</b> ← <b>Test users</b> ← מוסיפים את כתובת המייל שלך.</li>
+        <li>בלשונית <b>Clients</b> ← <b>Create client</b> ← סוג <b>Chrome Extension</b> ← בשדה <b>Item ID</b> מדביקים את מזהה התוסף:
+          <div class="idbox"><code id="extId"></code><button id="copyId" class="btn small">העתק</button></div>
+        </li>
+        <li>מקבלים <b>Client ID</b> שנגמר ב-<code>.apps.googleusercontent.com</code>. מכניסים אותו לקובץ <code>manifest.json</code> במקום <code>PASTE_YOUR_CLIENT_ID...</code>
+          (או פשוט שולחים אותו ל-Claude שיכניס), ולוחצים "טען מחדש" על התוסף בדף <code>chrome://extensions</code>.</li>
+      </ol>
+      <p class="muted small">כל עוד האפליקציה במצב "Testing", Google עשויה לבקש התחברות מחדש פעם בשבוע. כדי למנוע זאת: בלשונית Audience לוחצים <b>Publish app</b>. בהתחברות תופיע אזהרה "Google לא אימתה את האפליקציה" – זה תקין לאפליקציה אישית שלך: לוחצים "מתקדם" ← "המשך".</p>
+    </section>
+  </div>
+  <script type="module" src="options.js"></script>
+</body>
+</html>
