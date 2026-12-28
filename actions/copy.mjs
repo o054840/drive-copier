@@ -232,15 +232,22 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
     return { ...(await transfer(f, name, parent, rk, patient)), transferred: true };
   }
 
+  async function findRoot(name) {
+    const q = `name='${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' and mimeType='${FOLDER}' and 'root' in parents and trashed=false`;
+    return (await request('/files', { query: { q, fields: 'files(id,webViewLink)', pageSize: 1 } })).files?.[0];
+  }
+
   return {
     getFile: (id, rk) => request(`/files/${id}`, { query: { fields: FIELDS }, rk: key(id, rk) }),
     copy,
     media,
     exportDoc: async (id, mimeType, rk) => new Uint8Array(await (await send(withQuery(`${API}/files/${id}/export`, { mimeType }), { rk: key(id, rk) })).arrayBuffer()),
-    /** כמה קבצים נוצרו בדרייב הזה מאז זמן מסוים (מספר בלבד) */
-    async countNew(since) {
-      const q = `createdTime > '${new Date(since).toISOString()}' and 'me' in owners and trashed=false and mimeType != '${FOLDER}'`;
-      return (await request('/files', { query: { q, fields: 'files(id)', pageSize: 100 } })).files.length;
+    /** לפני כמה דקות הגיעו הקבצים האחרונים לתיקיית היעד (מספרים בלבד, בלי שמות) */
+    async recent(folderName) {
+      const root = await findRoot(folderName);
+      if (!root) return [];
+      const r = await request('/files', { query: { q: `'${root.id}' in parents and trashed=false`, fields: 'files(createdTime)', orderBy: 'createdTime desc', pageSize: 5 } });
+      return r.files.map((f) => Math.round((now() - Date.parse(f.createdTime)) / 60_000));
     },
     whoami: async () => (await request('/about', { query: { fields: 'user(permissionId)' } })).user.permissionId,
     mkdir: (name, parent) => request('/files', { method: 'POST', query: { fields: 'id,name,webViewLink' }, body: { name, mimeType: FOLDER, parents: [parent] } }),
@@ -258,9 +265,7 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
       return out;
     },
     async findOrCreateRootFolder(name) {
-      const q = `name='${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' and mimeType='${FOLDER}' and 'root' in parents and trashed=false`;
-      const r = await request('/files', { query: { q, fields: 'files(id,webViewLink)', pageSize: 1 } });
-      return r.files?.[0] || this.mkdir(name, 'root');
+      return (await findRoot(name)) || this.mkdir(name, 'root');
     },
   };
 }
@@ -386,7 +391,7 @@ function readInputs(env) {
 }
 
 /** בדיקת חיבור: מריצים עם המילה "בדיקה" במקום קישור. לא מעתיק כלום ולא מציג פרטי חשבון */
-async function checkAccounts(env, fetchImpl) {
+async function checkAccounts(env, fetchImpl, folderName) {
   const seen = new Set();
   let bad = 0;
   for (const [name, refreshToken] of [['החשבון הראשי', env.GOOGLE_REFRESH_TOKEN], ['חשבון נוסף 2', env.GOOGLE_REFRESH_TOKEN_2], ['חשבון נוסף 3', env.GOOGLE_REFRESH_TOKEN_3]]) {
@@ -395,7 +400,7 @@ async function checkAccounts(env, fetchImpl) {
       const drive = createDrive({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, refreshToken, fetchImpl });
       const id = await drive.whoami();
       if (seen.has(id)) { bad++; console.log(`${name}: ✗ זה אותו חשבון שכבר חובר`); } else console.log(`${name}: ✓ מחובר ועובד`);
-      if (!seen.size) for (const min of [30, 90, 180]) console.log(`קבצים חדשים בדרייב הראשי ב-${min} הדקות האחרונות: ${await drive.countNew(Date.now() - min * 60_000).catch(() => 'לא ידוע')}`);
+      if (!seen.size) console.log(`הקבצים האחרונים בתיקיית היעד הגיעו לפני (דקות): ${await drive.recent(folderName).then((m) => m.join(', ') || 'אין', () => 'לא ידוע')}`);
       seen.add(id);
     } catch (e) { bad++; console.log(`${name}: ✗ ${explain(e, false)}`); }
   }
@@ -452,7 +457,7 @@ export async function main(env = process.env, fetchImpl = fetch) {
     return 1;
   }
   const inputs = readInputs(env);
-  if (/^(check|בדיקה)$/i.test((inputs.links || '').trim())) return checkAccounts(env, fetchImpl);
+  if (/^(check|בדיקה)$/i.test((inputs.links || '').trim())) return checkAccounts(env, fetchImpl, (inputs.folder_name || '').trim() || 'הועתק מקישורים');
   if (/^(check|check-full|בדיקה)\s/i.test((inputs.links || '').trim())) return checkLinks(env, extractDriveLinks(inputs.links), fetchImpl, /^check-full/i.test(inputs.links.trim()));
   const links = extractDriveLinks(inputs.links || '');
   if (!links.length) {
