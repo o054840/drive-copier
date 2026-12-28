@@ -187,7 +187,7 @@ test('הודעת ההגבלה אומרת אם נוסתה הורדה ומה חס�
   const s = transferServer(Buffer.from('abc'));
   const drive = createDrive({ clientId: 'i', clientSecret: 's', refreshToken: 'good', wait: async () => {}, fetchImpl: async (u, o) => (String(u).includes('alt=media')
     ? res(403, { error: { errors: [{ reason: 'downloadQuotaExceeded' }] } }) : s.fetch(u, o)) });
-  assert.match((await copyLink(drive, { id: 'src' }, 'd')).publicError, /וגם ההורדה מוגבלת \[downloadQuotaExceeded\]/);
+  assert.match((await copyLink(drive, { id: 'src' }, 'd')).publicError, /הורד יותר מדי פעמים.*\[downloadQuotaExceeded\]/);
 });
 
 test('קובץ שפתוח רק לחשבון הנוסף: הוא מוריד, והחשבון הראשי מעלה', async () => {
@@ -202,4 +202,19 @@ test('קובץ שפתוח רק לחשבון הנוסף: הוא מוריד, וה�
   assert.equal(Buffer.from(s.got).toString(), 'שלום');
   assert.equal(s.copies, 0);
   assert.deepEqual([...new Set(reads.slice(1))], ['GET'], 'בחשבון הנוסף רק קוראים');
+});
+
+test('בדיקת חיבור: מזהה חשבון שחובר פעמיים, ולא מציגה מזהים', async () => {
+  const about = (ids) => async (url, o) => (String(url).includes('oauth2')
+    ? res(200, { access_token: new URLSearchParams(o.body).get('refresh_token'), expires_in: 3600 })
+    : res(200, { user: { permissionId: ids[o.headers.Authorization.slice(7)] } }));
+  const lines = [];
+  const log = console.log;
+  console.log = (x) => lines.push(x);
+  try {
+    assert.equal(await main(env({ LINKS: 'בדיקה', GOOGLE_REFRESH_TOKEN_2: 'two' }), about({ good: 'id-111', two: 'id-222' })), 0);
+    assert.equal(await main(env({ LINKS: 'check', GOOGLE_REFRESH_TOKEN_2: 'two' }), about({ good: 'id-111', two: 'id-111' })), 1);
+  } finally { console.log = log; }
+  assert.match(lines.join('\n'), /אותו חשבון/);
+  assert.doesNotMatch(lines.join('\n'), /id-\d/);
 });

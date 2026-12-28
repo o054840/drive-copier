@@ -27,6 +27,7 @@ export const isLimit = (e) => e?.status === 429 || /rateLimit|dailyLimit|downloa
 export function explain(e, details = true) {
   const r = e?.reason || '';
   const s = e?.status;
+  if (r === 'downloadQuotaExceeded') return `הקובץ הזה הורד יותר מדי פעמים, ו-Google חסמה זמנית גם העתקה וגם הורדה שלו לכולם. בדרך כלל זה משתחרר תוך 24 שעות [${r}]`;
   if (isLimit(e)) return `Google הגבילה זמנית את ההעתקה${e.detail ? `, ${e.detail}` : ''} [${r || s}]`;
   if (r === 'otherAccountDoc') return 'זה מסמך Google מחשבון אחר, ואי אפשר להעביר אותו ישירות. שתף אותו עם החשבון הראשי ונסה שוב';
   if (r === 'cannotCopyFile') return 'בעל הקובץ חסם העתקה של הקובץ הזה';
@@ -193,6 +194,7 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
     getFile: (id, rk) => request(`/files/${id}`, { query: { fields: FIELDS }, rk: key(id, rk) }),
     copy,
     media,
+    whoami: async () => (await request('/about', { query: { fields: 'user(permissionId)' } })).user.permissionId,
     mkdir: (name, parent) => request('/files', { method: 'POST', query: { fields: 'id,name,webViewLink' }, body: { name, mimeType: FOLDER, parents: [parent] } }),
     async list(folderId, rk) {
       const out = [];
@@ -324,6 +326,22 @@ function readInputs(env) {
   return JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')).inputs || {};
 }
 
+/** בדיקת חיבור: מריצים עם המילה "בדיקה" במקום קישור. לא מעתיק כלום ולא מציג פרטי חשבון */
+async function checkAccounts(env, fetchImpl) {
+  const seen = new Set();
+  let bad = 0;
+  for (const [name, refreshToken] of [['החשבון הראשי', env.GOOGLE_REFRESH_TOKEN], ['חשבון נוסף 2', env.GOOGLE_REFRESH_TOKEN_2], ['חשבון נוסף 3', env.GOOGLE_REFRESH_TOKEN_3]]) {
+    if (!refreshToken) { console.log(`${name}: לא חובר`); continue; }
+    try {
+      const drive = createDrive({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, refreshToken, fetchImpl });
+      const id = await drive.whoami();
+      if (seen.has(id)) { bad++; console.log(`${name}: ✗ זה אותו חשבון שכבר חובר`); } else console.log(`${name}: ✓ מחובר ועובד`);
+      seen.add(id);
+    } catch (e) { bad++; console.log(`${name}: ✗ ${explain(e, false)}`); }
+  }
+  return bad ? 1 : 0;
+}
+
 export async function main(env = process.env, fetchImpl = fetch) {
   const missing = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN'].filter((k) => !env[k]);
   if (missing.length) {
@@ -331,6 +349,7 @@ export async function main(env = process.env, fetchImpl = fetch) {
     return 1;
   }
   const inputs = readInputs(env);
+  if (/^(check|בדיקה)$/i.test((inputs.links || '').trim())) return checkAccounts(env, fetchImpl);
   const links = extractDriveLinks(inputs.links || '');
   if (!links.length) {
     console.log('✗ לא מצאתי קישור של Google Drive בטקסט שהודבק.');
