@@ -133,9 +133,9 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
     }
   }
 
-  const media = async (id, from, to, rk, patient) => {
+  const media = async (id, from, to, rk, patient, tries) => {
     try {
-      const res = await send(withQuery(`${API}/files/${id}`, { alt: 'media' }), { headers: { Range: `bytes=${from}-${to}` }, rk: key(id, rk), patient });
+      const res = await send(withQuery(`${API}/files/${id}`, { alt: 'media' }), { headers: { Range: `bytes=${from}-${to}` }, rk: key(id, rk), patient, tries });
       return new Uint8Array(await res.arrayBuffer());
     } catch (e) { throw Object.assign(e, { detail: 'וגם ההורדה מוגבלת' }); }
   };
@@ -149,17 +149,26 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
       body: JSON.stringify({ name, mimeType: saveAs, parents: [parent] }),
     }).catch((e) => { throw Object.assign(e, { detail: 'וגם ההעלאה לדרייב שלך מוגבלת' }); });
     const session = start.headers.get('location');
-    // אם מכסת ההורדה נגמרה בממשק לתוכנות – מורידים מדף ההורדה הרגיל, כמו בדפדפן
+    // בכל הגבלה של Google בממשק לתוכנות (מכסה או קצב) – מורידים מדף ההורדה הרגיל, כמו בדפדפן
     let web = null;
+    let webFailed = false;
     const readAny = async (from, to) => {
+      let limit = null;
       if (!web) {
-        try { return await readPart(f.id, from, to, rk, patient); } catch (e) {
-          if (e.reason !== 'downloadQuotaExceeded') throw e;
+        // כל עוד יש דרך נוספת, לא מחכים הרבה: שני ניסיונות חוזרים ועוברים לדף ההורדה
+        try { return await readPart(f.id, from, to, rk, webFailed && patient, webFailed ? 6 : 2); } catch (e) {
+          if (!isLimit(e) || webFailed) throw e;
+          limit = e;
           web = webReader(f.id, { rk, fetchImpl, wait });
         }
       }
       try { return await web.read(from, to); } catch (e) {
-        throw Object.assign(new DriveError(403, 'downloadQuotaExceeded'), { webKind: e.webKind });
+        await web.close();
+        web = null;
+        webFailed = true;
+        // הגבלת קצב עוברת מהר, אז חוזרים לממשק לתוכנות ומחכים. מכסה שנגמרה – לא
+        if (limit?.reason !== 'downloadQuotaExceeded') return readAny(from, to);
+        throw Object.assign(limit, { webKind: e.webKind });
       }
     };
     let pos = 0;
@@ -228,6 +237,11 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
     copy,
     media,
     exportDoc: async (id, mimeType, rk) => new Uint8Array(await (await send(withQuery(`${API}/files/${id}/export`, { mimeType }), { rk: key(id, rk) })).arrayBuffer()),
+    /** כמה קבצים נוצרו בדרייב הזה מאז זמן מסוים (מספר בלבד) */
+    async countNew(since) {
+      const q = `createdTime > '${new Date(since).toISOString()}' and 'me' in owners and trashed=false and mimeType != '${FOLDER}'`;
+      return (await request('/files', { query: { q, fields: 'files(id)', pageSize: 100 } })).files.length;
+    },
     whoami: async () => (await request('/about', { query: { fields: 'user(permissionId)' } })).user.permissionId,
     mkdir: (name, parent) => request('/files', { method: 'POST', query: { fields: 'id,name,webViewLink' }, body: { name, mimeType: FOLDER, parents: [parent] } }),
     async list(folderId, rk) {
@@ -381,6 +395,7 @@ async function checkAccounts(env, fetchImpl) {
       const drive = createDrive({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, refreshToken, fetchImpl });
       const id = await drive.whoami();
       if (seen.has(id)) { bad++; console.log(`${name}: ✗ זה אותו חשבון שכבר חובר`); } else console.log(`${name}: ✓ מחובר ועובד`);
+      if (!seen.size) for (const min of [30, 90, 180]) console.log(`קבצים חדשים בדרייב הראשי ב-${min} הדקות האחרונות: ${await drive.countNew(Date.now() - min * 60_000).catch(() => 'לא ידוע')}`);
       seen.add(id);
     } catch (e) { bad++; console.log(`${name}: ✗ ${explain(e, false)}`); }
   }

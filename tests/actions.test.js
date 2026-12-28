@@ -248,6 +248,27 @@ test('מכסת ההורדה נגמרה בממשק: יורד מדף ההורדה 
   }
 });
 
+test('הגבלת קצב בהורדה (לא רק מכסה): עובר לדף ההורדה, ואם גם הוא נכשל חוזר לממשק', async () => {
+  for (const webWorks of [true, false]) {
+    const data = Buffer.from('תוכן הקובץ');
+    const s = transferServer(data);
+    let web = 0;
+    let api = 0;
+    const fetchImpl = async (u, o = {}) => {
+      const url = new URL(u);
+      if (url.searchParams.get('alt') === 'media' && ++api < 6) return res(403, { error: { errors: [{ reason: 'userRateLimitExceeded' }] } });
+      if (url.hostname !== 'drive.usercontent.google.com') return s.fetch(u, o);
+      web++;
+      return webWorks ? new Response(data, { headers: { 'content-disposition': 'attachment' } }) : new Response('<title>Google Drive - Quota exceeded</title>');
+    };
+    const drive = createDrive({ clientId: 'i', clientSecret: 's', refreshToken: 'good', fetchImpl, wait: async () => {} });
+    const r = await copyLink(drive, { id: 'src' }, 'd');
+    assert.equal(r.ok, true, r.error);
+    assert.ok(web > 0, 'דף ההורדה נוסה');
+    assert.ok(Buffer.from(s.got).equals(data));
+  }
+});
+
 test('חשבון נוסף: מסמך Google עובר דרך ייצוא ונשאר מסמך, וקובץ שהראשי רק צופה בו יורד מהנוסף', async () => {
   const DOC = 'application/vnd.google-apps.document';
   const make = (refreshToken, fetchImpl) => createDrive({ clientId: 'i', clientSecret: 's', refreshToken, fetchImpl, wait: async () => {} });
