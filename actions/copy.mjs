@@ -2,16 +2,19 @@
 // קורא את הקישורים מקובץ האירוע של GitHub ואת המפתחות מהסודות של המאגר.
 // המאגר ציבורי, ולכן היומן והסיכום גלויים לכולם: מדפיסים רק מספרים וסיבות כלליות,
 // ואת הפירוט (שמות וקישורים) שולחים לתוסף מוצפן.
-// ההעתקה נעשית בשרתי Google (files.copy) – שום קובץ לא יורד, גם לא לשרת של GitHub.
+// ההעתקה נעשית בשרתי Google (files.copy). רק אם Google מגבילה העתקות, הקובץ עובר דרך
+// הזיכרון של השרת (הורדה והעלאה במקביל) – הוא לא נשמר בו ולא במאגר.
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { extractDriveLinks } from '../src/lib/links.js';
 import { seal } from '../src/lib/seal.js';
 
 const API = 'https://www.googleapis.com/drive/v3';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+const CHUNK = 32 * 1024 * 1024; // גודל חלק בהעברה (חייב להיות כפולה של 256KB)
 const FOLDER = 'application/vnd.google-apps.folder';
 const SHORTCUT = 'application/vnd.google-apps.shortcut';
-const FIELDS = 'id,name,mimeType,resourceKey,webViewLink,shortcutDetails(targetId,targetMimeType,targetResourceKey),capabilities(canCopy)';
+const FIELDS = 'id,name,mimeType,size,md5Checksum,resourceKey,webViewLink,shortcutDetails(targetId,targetMimeType,targetResourceKey),capabilities(canCopy,canDownload)';
 const PARALLEL = 6;
 const PATIENCE = 60 * 60_000; // כמה זמן לחכות להגבלת קצב באמצע תיקייה, במקום לוותר על קבצים
 
@@ -27,6 +30,7 @@ export function explain(e, details = true) {
   if (isLimit(e)) return 'Google הגבילה זמנית את ההעתקות. זו לא בעיית הרשאה – כדאי לנסות שוב מאוחר יותר';
   if (r === 'cannotCopyFile') return 'בעל הקובץ חסם העתקה של הקובץ הזה';
   if (/storageQuotaExceeded|quotaExceeded/i.test(r)) return 'אין מספיק מקום פנוי בדרייב שלך';
+  if (r === 'badDownload' || r === 'badChecksum' || r === 'uploadFailed') return 'ההעברה נקטעה באמצע – כדאי לנסות שוב';
   if (s === 404) return 'הקובץ לא נמצא, או שאין לך הרשאת צפייה בו';
   if (r === 'invalid_grant') return 'המפתח (GOOGLE_REFRESH_TOKEN) פג תוקף או בוטל – צריך ליצור מפתח חדש';
   if (s === 403) return 'אין הרשאה' + (details && e.message ? ` (${e.message})` : /^[a-z]{3,50}$/i.test(r) ? ` (${r})` : '');
@@ -39,6 +43,8 @@ class DriveError extends Error {
 
 export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = fetch, wait = sleep, now = Date.now }) {
   let limitedSince = 0;
+  let copyBlockedUntil = 0;
+  const key = (id, k) => (k ? `${id}/${k}` : undefined);
   let token = null;
   let tokenExp = 0;
 
@@ -56,15 +62,13 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
     return token;
   }
 
-  async function request(path, { method = 'GET', query = {}, body, rk, patient = false } = {}) {
-    const url = new URL(API + path);
-    for (const [k, v] of Object.entries({ supportsAllDrives: true, ...query })) if (v != null) url.searchParams.set(k, v);
+  /** בקשה אחת עם ניסיונות חוזרים. מחזירה את התשובה הגולמית */
+  async function send(url, { method = 'GET', headers = {}, body, rk, patient = false, tries = 6 } = {}) {
     for (let attempt = 0; ; attempt++) {
-      const headers = { Authorization: `Bearer ${await getToken()}` };
-      if (body) headers['Content-Type'] = 'application/json';
-      if (rk) headers['X-Goog-Drive-Resource-Keys'] = rk;
-      const res = await fetchImpl(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
-      if (res.ok) { if (patient) limitedSince = 0; return res.json(); }
+      const h = { ...headers, Authorization: `Bearer ${await getToken()}` };
+      if (rk) h['X-Goog-Drive-Resource-Keys'] = rk;
+      const res = await fetchImpl(url, { method, headers: h, body });
+      if (res.ok) { if (patient) limitedSince = 0; return res; }
       let reason = '', message = '';
       try { const err = (await res.json()).error; reason = err?.errors?.[0]?.reason || ''; message = err?.message || ''; } catch {}
       if (res.status === 401 && attempt === 0) { token = null; continue; }
@@ -73,17 +77,105 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
         limitedSince ||= now();
         if (now() - limitedSince < PATIENCE) { await wait(Math.min(300_000, 1000 * 2 ** attempt)); continue; }
       }
-      if (retry && !patient && attempt < 6) { await wait(Math.min(32_000, 1000 * 2 ** attempt)); continue; }
+      if (retry && !patient && attempt < tries) { await wait(Math.min(32_000, 1000 * 2 ** attempt)); continue; }
       throw new DriveError(res.status, reason, message);
     }
   }
 
-  const key = (id, k) => (k ? `${id}/${k}` : undefined);
+  const withQuery = (base, query) => {
+    const url = new URL(base);
+    for (const [k, v] of Object.entries({ supportsAllDrives: true, ...query })) if (v != null) url.searchParams.set(k, v);
+    return url;
+  };
+
+  async function request(path, { query, body, ...opts } = {}) {
+    const res = await send(withQuery(API + path, query), {
+      ...opts, ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+    });
+    return res.json();
+  }
+
+  /** שולח חלק אחד להעלאה. אם החיבור נפל – שואל את Google כמה הגיע וממשיך משם */
+  async function putPart(session, part, pos, size) {
+    let headers = { 'Content-Range': size ? `bytes ${pos}-${pos + part.length - 1}/${size}` : 'bytes */0' };
+    let body = part;
+    for (let attempt = 0; ; attempt++) {
+      let res = null;
+      try { res = await fetchImpl(session, { method: 'PUT', headers, body, redirect: 'manual' }); } catch { /* נותק – בודקים מצב */ }
+      if (res?.ok) return { file: await res.json() };
+      if (res?.status === 308) {
+        const got = res.headers.get('range');
+        return { next: got ? Number(got.split('-')[1]) + 1 : 0 };
+      }
+      if (res && res.status < 500 && res.status !== 429) {
+        let err; try { err = (await res.json()).error; } catch {}
+        throw new DriveError(res.status, err?.errors?.[0]?.reason || '', err?.message || '');
+      }
+      if (attempt >= 6) throw new DriveError(res?.status || 0, 'uploadFailed');
+      await wait(Math.min(32_000, 1000 * 2 ** attempt));
+      headers = { 'Content-Range': `bytes */${size}` };
+      body = undefined;
+    }
+  }
+
+  /** דרך חלופית: מוריד ומעלה חלק אחר חלק. התוכן עובר בזיכרון בלבד ולא נשמר בשרת */
+  async function transfer(f, name, parent, rk, patient) {
+    const size = Number(f.size);
+    const start = await send(withQuery(UPLOAD + '/files', { uploadType: 'resumable', fields: 'id,name,webViewLink,md5Checksum' }), {
+      method: 'POST', patient,
+      headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': f.mimeType, 'X-Upload-Content-Length': String(size) },
+      body: JSON.stringify({ name, mimeType: f.mimeType, parents: [parent] }),
+    });
+    const session = start.headers.get('location');
+    let pos = 0;
+    let stuck = 0;
+    for (;;) {
+      let part = new Uint8Array(0);
+      if (size) {
+        const end = Math.min(pos + CHUNK, size) - 1;
+        const res = await send(withQuery(`${API}/files/${f.id}`, { alt: 'media' }), { headers: { Range: `bytes=${pos}-${end}` }, rk, patient });
+        part = new Uint8Array(await res.arrayBuffer());
+        if (part.length !== end - pos + 1) throw new DriveError(0, 'badDownload');
+      }
+      const r = await putPart(session, part, pos, size);
+      if (!r.file) {
+        stuck = r.next > pos ? 0 : stuck + 1;
+        if (stuck > 5) throw new DriveError(0, 'uploadFailed');
+        pos = r.next;
+        continue;
+      }
+      if (f.md5Checksum && r.file.md5Checksum !== f.md5Checksum) {
+        await request(`/files/${r.file.id}`, { method: 'PATCH', body: { trashed: true } }); // עותק פגום שלנו – לאשפה
+        throw new DriveError(0, 'badChecksum');
+      }
+      return r.file;
+    }
+  }
+
+  // מסמכי Google (Docs, Sheets) אי אפשר להוריד כמו שהם, ומה שבעליו חסם להורדה – לא מורידים
+  const canTransfer = (f) => f.size != null && !f.mimeType.startsWith('application/vnd.google-apps.') && f.capabilities?.canDownload !== false;
+
+  /** העתקה רגילה, ואם Google מגבילה העתקות – הורדה והעלאה */
+  async function copy(f, name, parent, rk, patient = false) {
+    if (f.capabilities?.canCopy === false) throw new DriveError(403, 'cannotCopyFile');
+    const other = canTransfer(f);
+    if (!other || now() >= copyBlockedUntil) {
+      try {
+        return await request(`/files/${f.id}/copy`, {
+          method: 'POST', query: { fields: 'id,name,webViewLink' }, body: { name, parents: [parent] }, rk: key(f.id, rk),
+          patient: patient && !other, tries: other ? 2 : 6,
+        });
+      } catch (e) {
+        if (!other || !isLimit(e)) throw e;
+        copyBlockedUntil = now() + 10 * 60_000; // שאר הקבצים עוברים ישר לדרך החלופית
+      }
+    }
+    return { ...(await transfer(f, name, parent, key(f.id, rk), patient)), transferred: true };
+  }
+
   return {
     getFile: (id, rk) => request(`/files/${id}`, { query: { fields: FIELDS }, rk: key(id, rk) }),
-    copy: (id, name, parent, rk, patient) => request(`/files/${id}/copy`, {
-      method: 'POST', query: { fields: 'id,name,webViewLink' }, body: { name, parents: [parent] }, rk: key(id, rk), patient,
-    }),
+    copy,
     mkdir: (name, parent) => request('/files', { method: 'POST', query: { fields: 'id,name,webViewLink' }, body: { name, mimeType: FOLDER, parents: [parent] } }),
     async list(folderId, rk) {
       const out = [];
@@ -121,8 +213,8 @@ export async function copyLink(drive, link, destId) {
     r.mimeType = meta.mimeType;
 
     if (meta.mimeType !== FOLDER) {
-      if (meta.capabilities?.canCopy === false) throw new DriveError(403, 'cannotCopyFile');
-      const c = await drive.copy(meta.id, meta.name, destId, rk);
+      const c = await drive.copy(meta, meta.name, destId, rk);
+      r.transferred = c.transferred ? 1 : 0;
       r.url = c.webViewLink;
       r.id = c.id;
       r.done = 1;
@@ -147,9 +239,9 @@ export async function copyLink(drive, link, destId) {
           catch (e) { r.failed++; r.errors.push(`${path}: ${explain(e)}`); }
         } else if (c.mimeType === SHORTCUT) {
           const t = c.shortcutDetails;
-          if (t?.targetId && t.targetMimeType !== FOLDER) tasks.push({ id: t.targetId, rk: t.targetResourceKey, name: c.name, dest: f.dest, path });
+          if (t?.targetId && t.targetMimeType !== FOLDER) tasks.push({ target: t.targetId, rk: t.targetResourceKey, name: c.name, dest: f.dest, path });
         } else {
-          tasks.push({ id: c.id, rk: c.resourceKey, name: c.name, dest: f.dest, path, canCopy: c.capabilities?.canCopy });
+          tasks.push({ file: c, rk: c.resourceKey, name: c.name, dest: f.dest, path });
         }
       }
     }
@@ -158,8 +250,9 @@ export async function copyLink(drive, link, destId) {
       while (i < tasks.length) {
         const t = tasks[i++];
         try {
-          if (t.canCopy === false) throw new DriveError(403, 'cannotCopyFile');
-          await drive.copy(t.id, t.name, t.dest, t.rk, true);
+          const file = t.file || await drive.getFile(t.target, t.rk); // קיצור דרך: מעתיקים את המקור
+          const c = await drive.copy(file, t.name, t.dest, t.rk, true);
+          if (c.transferred) r.transferred = (r.transferred || 0) + 1;
           r.done++;
         } catch (e) {
           r.failed++;
@@ -180,7 +273,7 @@ export async function copyLink(drive, link, destId) {
 /** מצב של קישור אחד, בלי שום פרט מזהה */
 export function publicStatus(r) {
   if (r.error) return `✗ ${r.publicError}`;
-  if (!r.isFolder) return '✓ הועתק';
+  if (!r.isFolder) return r.transferred ? '✓ הועתק (בהורדה והעלאה, כי Google הגבילה העתקות)' : '✓ הועתק';
   return `${r.ok ? '✓' : '⚠'} הועתקו ${r.done} קבצים${r.failed ? `, ${r.failed} נכשלו` : ''}`;
 }
 

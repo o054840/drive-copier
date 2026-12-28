@@ -123,3 +123,60 @@ test('הגבלת קצב: קובץ בודד מסומן לניסיון חוזר ו
   assert.equal(dir.done, 31, 'אחרי שההגבלה הוסרה כל הקבצים הועתקו');
   assert.equal(dir.failed, 1, 'רק הקובץ שבעליו חסם');
 });
+
+// שרת מדומה להורדה והעלאה בחלקים, כולל ניתוק באמצע
+function transferServer(data, { md5 = 'M', canDownload = true, uploadedMd5 = md5 } = {}) {
+  const st = { got: new Uint8Array(0), ranges: [], drops: 1, copies: 0, trashed: 0, transfers: 0 };
+  const file = { id: 'src', name: 'גדול.bin', mimeType: 'application/zip', size: String(data.length), md5Checksum: md5, capabilities: { canCopy: true, canDownload } };
+  const hdr = (h) => ({ get: (k) => h[k.toLowerCase()] ?? null });
+  st.fetch = async (url, o = {}) => {
+    const u = new URL(url);
+    if (u.hostname === 'oauth2.googleapis.com') return res(200, { access_token: 'AT', expires_in: 3600 });
+    if (u.pathname.endsWith('/copy')) { st.copies++; return res(403, { error: { errors: [{ reason: 'userRateLimitExceeded' }] } }); }
+    if (u.pathname.startsWith('/upload')) { st.transfers++; st.got = new Uint8Array(0); assert.equal(JSON.parse(o.body).name, 'גדול.bin'); return { ...res(200, {}), headers: hdr({ location: 'https://up/session' }) }; }
+    if (u.hostname === 'up') {
+      const [, a, total] = o.headers['Content-Range'].match(/^bytes (\*|\d+-\d+)\/(\d+)$/);
+      if (a !== '*') {
+        const from = Number(a.split('-')[0]);
+        assert.equal(from, st.got.length, 'החלקים ברצף');
+        const keep = st.drops && from > 0 ? o.body.slice(0, 262144) : o.body; // בפעם אחת מגיע רק חלק, והחיבור נופל
+        st.got = Buffer.concat([st.got, keep]);
+        if (st.drops && from > 0) { st.drops--; throw new TypeError('fetch failed'); }
+      }
+      if (st.got.length === Number(total)) return res(200, { id: 'new', name: 'גדול.bin', webViewLink: 'https://drive/new', md5Checksum: uploadedMd5 });
+      return { ok: false, status: 308, headers: hdr({ range: `bytes=0-${st.got.length - 1}` }), json: async () => ({}) };
+    }
+    if (u.searchParams.get('alt') === 'media') {
+      const [a, b] = o.headers.Range.slice(6).split('-').map(Number); st.ranges.push(a);
+      return { ok: true, status: 206, arrayBuffer: async () => new Uint8Array(data.slice(a, b + 1)).buffer };
+    }
+    if (o.method === 'PATCH') { st.trashed++; return res(200, {}); }
+    return res(200, file);
+  };
+  st.drive = createDrive({ clientId: 'i', clientSecret: 's', refreshToken: 'good', fetchImpl: st.fetch, wait: async () => {} });
+  return st;
+}
+
+test('העתקה מוגבלת: הקובץ עובר בהורדה והעלאה בחלקים, גם אם החיבור נפל באמצע', async () => {
+  const data = Buffer.alloc(70 * 1024 * 1024, 0).map((_, i) => i % 251);
+  const st = transferServer(data);
+  const r = await copyLink(st.drive, { id: 'src' }, 'dest');
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.transferred, 1);
+  assert.equal(r.url, 'https://drive/new');
+  assert.ok(Buffer.from(st.got).equals(data), 'התוכן זהה');
+  const before = st.copies;
+  await copyLink(st.drive, { id: 'src' }, 'dest');
+  assert.equal(st.copies, before, 'בקובץ הבא הולכים ישר לדרך החלופית');
+});
+
+test('העברה: קובץ ריק עובד, עותק פגום נזרק, וקובץ שחסום להורדה לא מורידים', async () => {
+  assert.equal((await copyLink(transferServer(Buffer.alloc(0)).drive, { id: 'src' }, 'd')).ok, true);
+  const bad = transferServer(Buffer.from('abc'), { uploadedMd5: 'other' });
+  assert.match((await copyLink(bad.drive, { id: 'src' }, 'd')).error, /נקטעה/);
+  assert.equal(bad.trashed, 1);
+  const locked = transferServer(Buffer.from('abc'), { canDownload: false });
+  const r = await copyLink(locked.drive, { id: 'src' }, 'd');
+  assert.equal(r.retryLater, true);
+  assert.equal(locked.transfers + locked.ranges.length, 0);
+});

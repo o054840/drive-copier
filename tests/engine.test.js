@@ -80,6 +80,7 @@ function fakeGithub(u, method, body, opts) {
     gh.runs.push({ id: 77, display_title: `[${body.inputs.request_id}] העתקה לדרייב`, html_url: 'https://github.com/run/77', status: 'queued' });
     return { ok: true, status: 204, json: async () => null };
   }
+  if (p === '/actions/runs/77' && method === 'DELETE') { gh.deleted = (gh.deleted || 0) + 1; return { ok: true, status: 204, json: async () => null }; }
   if (p.endsWith('/runs')) return json(200, { workflow_runs: gh.runs });
   if (p === '/actions/runs/77') {
     gh.polls++;
@@ -235,7 +236,8 @@ test('שיטת GitHub: טוקן שגוי נדחה, טוקן נכון – שלי�
   assert.equal(j.status, 'partial', j.message);
   assert.equal(j.done, 9);
   assert.equal(j.errors[0].name, 'שיעורים/נעול.pdf');
-  assert.equal(j.ghRunUrl, 'https://github.com/run/77');
+  assert.equal(gh.deleted, 1, 'הריצה נמחקת מ-GitHub אחרי שהתוצאה נקראה');
+  assert.equal(j.ghRunUrl, null);
   assert.equal(gh.dispatched[0].inputs.folder_name, 'הועתק מקישורים');
   assert.equal(calls.length, before, 'בשיטת GitHub התוסף לא פונה לדרייב בכלל');
 

@@ -6,7 +6,7 @@ import {
 } from './lib/drive.js';
 import { getSettings } from './lib/settings.js';
 import { newKey } from './lib/seal.js';
-import { DEFAULT_REPO, cancelRun, dispatch, explainGh, findRun, getGithub, getResult, getRun, testGithub } from './lib/github.js';
+import { DEFAULT_REPO, cancelRun, deleteRun, dispatch, explainGh, findRun, getGithub, getResult, getRun, testGithub } from './lib/github.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -410,6 +410,10 @@ async function followGithubRun(job, cfg) {
     const results = await getResult(cfg, job.ghRunId, job.ghKey);
     const r = results?.[0];
     if (!r) throw new Error('הריצה ב-GitHub נכשלה לפני שהתחילה להעתיק. לחץ "פתח ב-GitHub" לפרטים.');
+    // התוצאה כבר אצלנו – הריצה נמחקת מ-GitHub. כישלון אמיתי נשאר שם לבירור (בלי שמות וקישורים)
+    if (!r.error || r.retryLater) {
+      await deleteRun(cfg, job.ghRunId).then(() => { job.ghRunUrl = null; }, () => {});
+    }
     job.name = r.name;
     job.isFolder = !!r.isFolder;
     job.mimeType = r.mimeType || job.mimeType;

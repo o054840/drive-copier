@@ -28,6 +28,7 @@ run-name: "${{ inputs.request_id && format('[{0}] ', inputs.request_id) || '' }}
 
 permissions:
   contents: read
+  actions: write # רק כדי למחוק ריצות ישנות של המאגר הזה
 
 jobs:
   copy:
@@ -46,3 +47,14 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
         run: node actions/copy.mjs
+      # התוסף מוחק כל ריצה מיד אחרי שקרא את התוצאה. כאן נמחקות גם ריצות שהופעלו ידנית מהאתר
+      # (רק כאלה שהצליחו והסתיימו לפני יותר משעה, כדי לא למחוק תוצאה שעוד לא נקראה)
+      - name: מחיקת ריצות ישנות
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/copy-to-drive.yml/runs?status=success&per_page=100" \
+            --jq '.workflow_runs[] | select((.updated_at | fromdate) < (now - 3600)) | .id' |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id"; done

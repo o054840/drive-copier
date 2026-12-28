@@ -89,6 +89,11 @@ export async function parseResult(log, replyKey) {
   }
 }
 
+/** מוחק את הריצה ואת היומן שלה. צריך את אותה הרשאה שכבר יש לטוקן (Actions: Read and write) */
+export function deleteRun(cfg, runId) {
+  return gh(cfg, `/actions/runs/${runId}`, { method: 'DELETE' });
+}
+
 export function cancelRun(cfg, runId) {
   return gh(cfg, `/actions/runs/${runId}/cancel`, { method: 'POST' }).catch(() => {});
 }
