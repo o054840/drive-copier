@@ -13,6 +13,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MAX_PARALLEL_JOBS = 2; // כמה קישורים מועתקים במקביל
 const FILES_PER_FOLDER = 4; // כמה קבצים במקביל בתוך תיקייה
 const MAX_JOBS_KEPT = 100;
+const RETRY_EVERY = 60 * 60_000; // הגבלה זמנית של Google – מנסים שוב לבד כל שעה
+const MAX_AUTO_RETRIES = 24;
 const ICON = chrome.runtime.getURL('icons/icon128.png');
 
 // ---------- מצב ושמירה ----------
@@ -23,6 +25,7 @@ const ready = (async () => {
   for (const j of jobs) {
     // ריצה ב-GitHub ממשיכה לרוץ גם כשהדפדפן סגור – רק חוזרים לעקוב אחריה
     if (j.status === 'running' && j.ghRunId) continue;
+    if (j.status === 'queued' && j.notBefore) continue; // ממתין לניסיון חוזר מתוזמן
     if (['queued', 'running'].includes(j.status)) {
       j.status = 'error';
       j.message = 'הפעולה נקטעה באמצע (אולי הדפדפן נסגר). לחץ "נסה שוב".';
@@ -35,6 +38,11 @@ const ready = (async () => {
   state.jobs = jobs;
   updateBadge();
 })();
+
+// ניסיונות חוזרים מתוזמנים (גם אחרי שהדפדפן נסגר ונפתח)
+const scheduleRetry = (j) => chrome.alarms.create(`retry:${j.id}`, { when: Math.max(j.notBefore, Date.now() + 1000) });
+chrome.alarms.onAlarm.addListener(() => { ready.then(pump); });
+ready.then(() => state.jobs.filter((j) => j.status === 'queued' && j.notBefore).forEach(scheduleRetry));
 
 // חידוש מעקב אחרי ריצות GitHub שהיו באמצע
 ready.then(async () => {
@@ -201,10 +209,11 @@ async function addLinks(links, opts = {}) {
 let running = 0;
 function pump() {
   while (running < MAX_PARALLEL_JOBS) {
-    const job = [...state.jobs].reverse().find((j) => j.status === 'queued');
+    const job = [...state.jobs].reverse().find((j) => j.status === 'queued' && !(j.notBefore > Date.now()));
     if (!job) break;
     running++;
     job.status = 'running';
+    job.notBefore = null;
     keepAlive(true);
     runJob(job).finally(() => {
       running--;
@@ -346,7 +355,7 @@ async function copyFolderTree(job, meta, srcKey, destRoot) {
 async function runGithubJob(job, cfg) {
   try {
     const { folderName } = await getSettings();
-    const requestId = job.id.slice(0, 8);
+    const requestId = crypto.randomUUID().slice(0, 8); // מזהה חדש בכל ניסיון, אחרת נמצא את הריצה הקודמת
     job.via = 'github';
     job.ghKey = newKey(); // התוצאה חוזרת מוצפנת, כי היומן של GitHub גלוי לכולם
     job.message = 'שולח ל-GitHub...';
@@ -411,6 +420,16 @@ async function followGithubRun(job, cfg) {
       const i = s.lastIndexOf(': ');
       return i > 0 ? { name: s.slice(0, i), message: s.slice(i + 2) } : { name: '', message: s };
     });
+    if (r.error && r.retryLater && !job.cancel && (job.retries || 0) < MAX_AUTO_RETRIES) {
+      job.retries = (job.retries || 0) + 1;
+      job.status = 'queued';
+      job.ghRunId = null;
+      job.notBefore = Date.now() + RETRY_EVERY;
+      const at = new Date(job.notBefore).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
+      job.message = `Google הגבילה זמנית את ההעתקות. אנסה שוב לבד ב-${at}`;
+      scheduleRetry(job);
+      return save(true);
+    }
     if (r.error) {
       job.status = 'error';
       job.message = r.error;
@@ -588,7 +607,7 @@ function openJob(job) {
 function resetJob(job) {
   Object.assign(job, {
     status: 'queued', message: 'ממתין בתור...', total: 0, done: 0, failed: 0, folders: 0,
-    errors: [], result: null, download: null, cancel: false, seen: false, createdAt: Date.now(),
+    errors: [], result: null, download: null, cancel: false, seen: false, notBefore: null, retries: 0, createdAt: Date.now(),
   });
 }
 function retryJob(id) {

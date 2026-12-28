@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { main } from '../actions/copy.mjs';
+import { copyLink, createDrive, main } from '../actions/copy.mjs';
 import { parseResult } from '../src/lib/github.js';
 import { newKey } from '../src/lib/seal.js';
 
@@ -109,4 +109,17 @@ test('מאגר ציבורי: היומן והסיכום בלי שמות, קישו
 test('קובץ ההפעלה של GitHub לא מדפיס את הקלט', () => {
   const y = readFileSync(new URL('../.github/workflows/copy-to-drive.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(y, /inputs\.(links|folder_name|reply_key)/);
+});
+
+test('הגבלת קצב: קובץ בודד מסומן לניסיון חוזר ולא כ"אין הרשאה"; תיקייה ממתינה וממשיכה', async () => {
+  let t = 0;
+  let blocked = true;
+  const limit = async (url, o) => (blocked && String(url).includes('/copy') ? res(403, { error: { errors: [{ reason: 'userRateLimitExceeded' }], message: 'x' } }) : fakeFetch(url, o));
+  const drive = createDrive({ clientId: 'i', clientSecret: 's', refreshToken: 'good', fetchImpl: limit, now: () => t, wait: async (ms) => { t += ms; if (t > 20 * 60_000) blocked = false; } });
+  const one = await copyLink(drive, { id: FILE }, 'dest');
+  assert.equal(one.retryLater, true);
+  assert.match(one.publicError, /הגבילה זמנית/);
+  const dir = await copyLink(drive, { id: DIR }, 'dest');
+  assert.equal(dir.done, 31, 'אחרי שההגבלה הוסרה כל הקבצים הועתקו');
+  assert.equal(dir.failed, 1, 'רק הקובץ שבעליו חסם');
 });

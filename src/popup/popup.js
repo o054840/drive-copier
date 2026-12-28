@@ -231,6 +231,7 @@ function renderJob(j) {
   switch (j.status) {
     case 'queued':
     case 'running':
+      if (j.status === 'queued' && j.notBefore) acts.append(btn('נסה עכשיו', () => send('retry', { jobId: j.id }), 'btn small primary'));
       acts.append(btn('ביטול', () => send('cancel', { jobId: j.id })));
       break;
     case 'done':

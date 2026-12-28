@@ -13,18 +13,23 @@ const FOLDER = 'application/vnd.google-apps.folder';
 const SHORTCUT = 'application/vnd.google-apps.shortcut';
 const FIELDS = 'id,name,mimeType,resourceKey,webViewLink,shortcutDetails(targetId,targetMimeType,targetResourceKey),capabilities(canCopy)';
 const PARALLEL = 6;
+const PATIENCE = 60 * 60_000; // כמה זמן לחכות להגבלת קצב באמצע תיקייה, במקום לוותר על קבצים
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** הגבלה זמנית של Google – לא בעיית הרשאה, ואפשר לנסות שוב אחר כך */
+export const isLimit = (e) => e?.status === 429 || /rateLimit|dailyLimit|downloadQuota/i.test(e?.reason || '');
 
 /** details=false: בלי הטקסט המקורי של השגיאה, שעלול לכלול מזהה או שם קובץ */
 export function explain(e, details = true) {
   const r = e?.reason || '';
   const s = e?.status;
+  if (isLimit(e)) return 'Google הגבילה זמנית את ההעתקות. זו לא בעיית הרשאה – כדאי לנסות שוב מאוחר יותר';
   if (r === 'cannotCopyFile') return 'בעל הקובץ חסם העתקה של הקובץ הזה';
   if (/storageQuotaExceeded|quotaExceeded/i.test(r)) return 'אין מספיק מקום פנוי בדרייב שלך';
   if (s === 404) return 'הקובץ לא נמצא, או שאין לך הרשאת צפייה בו';
   if (r === 'invalid_grant') return 'המפתח (GOOGLE_REFRESH_TOKEN) פג תוקף או בוטל – צריך ליצור מפתח חדש';
-  if (s === 403) return 'אין הרשאה' + (details && e.message ? ` (${e.message})` : '');
+  if (s === 403) return 'אין הרשאה' + (details && e.message ? ` (${e.message})` : /^[a-z]{3,50}$/i.test(r) ? ` (${r})` : '');
   return details ? 'שגיאה: ' + (e?.message || 'לא ידועה') : `שגיאה${s ? ` (קוד ${s})` : ''}`;
 }
 
@@ -32,7 +37,8 @@ class DriveError extends Error {
   constructor(status, reason, message) { super(message || reason); this.status = status; this.reason = reason; }
 }
 
-export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = fetch }) {
+export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = fetch, wait = sleep, now = Date.now }) {
+  let limitedSince = 0;
   let token = null;
   let tokenExp = 0;
 
@@ -50,7 +56,7 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
     return token;
   }
 
-  async function request(path, { method = 'GET', query = {}, body, rk } = {}) {
+  async function request(path, { method = 'GET', query = {}, body, rk, patient = false } = {}) {
     const url = new URL(API + path);
     for (const [k, v] of Object.entries({ supportsAllDrives: true, ...query })) if (v != null) url.searchParams.set(k, v);
     for (let attempt = 0; ; attempt++) {
@@ -58,12 +64,16 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
       if (body) headers['Content-Type'] = 'application/json';
       if (rk) headers['X-Goog-Drive-Resource-Keys'] = rk;
       const res = await fetchImpl(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
-      if (res.ok) return res.json();
+      if (res.ok) { if (patient) limitedSince = 0; return res.json(); }
       let reason = '', message = '';
       try { const err = (await res.json()).error; reason = err?.errors?.[0]?.reason || ''; message = err?.message || ''; } catch {}
       if (res.status === 401 && attempt === 0) { token = null; continue; }
       const retry = res.status === 429 || res.status >= 500 || (res.status === 403 && /rateLimit/i.test(reason));
-      if (retry && attempt < 6) { await sleep(Math.min(32_000, 1000 * 2 ** attempt)); continue; }
+      if (retry && patient) {
+        limitedSince ||= now();
+        if (now() - limitedSince < PATIENCE) { await wait(Math.min(300_000, 1000 * 2 ** attempt)); continue; }
+      }
+      if (retry && !patient && attempt < 6) { await wait(Math.min(32_000, 1000 * 2 ** attempt)); continue; }
       throw new DriveError(res.status, reason, message);
     }
   }
@@ -71,8 +81,8 @@ export function createDrive({ clientId, clientSecret, refreshToken, fetchImpl = 
   const key = (id, k) => (k ? `${id}/${k}` : undefined);
   return {
     getFile: (id, rk) => request(`/files/${id}`, { query: { fields: FIELDS }, rk: key(id, rk) }),
-    copy: (id, name, parent, rk) => request(`/files/${id}/copy`, {
-      method: 'POST', query: { fields: 'id,name,webViewLink' }, body: { name, parents: [parent] }, rk: key(id, rk),
+    copy: (id, name, parent, rk, patient) => request(`/files/${id}/copy`, {
+      method: 'POST', query: { fields: 'id,name,webViewLink' }, body: { name, parents: [parent] }, rk: key(id, rk), patient,
     }),
     mkdir: (name, parent) => request('/files', { method: 'POST', query: { fields: 'id,name,webViewLink' }, body: { name, mimeType: FOLDER, parents: [parent] } }),
     async list(folderId, rk) {
@@ -149,7 +159,7 @@ export async function copyLink(drive, link, destId) {
         const t = tasks[i++];
         try {
           if (t.canCopy === false) throw new DriveError(403, 'cannotCopyFile');
-          await drive.copy(t.id, t.name, t.dest, t.rk);
+          await drive.copy(t.id, t.name, t.dest, t.rk, true);
           r.done++;
         } catch (e) {
           r.failed++;
@@ -162,6 +172,7 @@ export async function copyLink(drive, link, destId) {
   } catch (e) {
     r.error = explain(e);
     r.publicError = explain(e, false);
+    r.retryLater = isLimit(e); // התוסף ינסה שוב לבד
   }
   return r;
 }

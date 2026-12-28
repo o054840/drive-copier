@@ -83,12 +83,12 @@ function fakeGithub(u, method, body, opts) {
   if (p.endsWith('/runs')) return json(200, { workflow_runs: gh.runs });
   if (p === '/actions/runs/77') {
     gh.polls++;
-    return json(200, { ...gh.runs[0], status: gh.polls > 1 ? 'completed' : 'in_progress' });
+    return json(200, { ...gh.runs.at(-1), status: gh.polls > 1 ? 'completed' : 'in_progress' });
   }
   if (p === '/actions/runs/77/jobs') return json(200, { jobs: [{ id: 5 }] });
   if (p === '/actions/jobs/5/logs') {
-    const result = [{ name: 'שיעורים', isFolder: true, ok: false, id: 'copyDir', url: 'https://drive/copyDir', done: 9, failed: 1, errors: ['שיעורים/נעול.pdf: בעל הקובץ חסם העתקה של הקובץ הזה'] }];
-    return { ok: true, status: 200, text: async () => `2026-12-21T10:00:00Z ✓ ...\n2026-12-21T10:00:01Z RESULT_SEALED:${await seal(result, gh.dispatched[0].inputs.reply_key)}\n` };
+    const result = gh.result || [{ name: 'שיעורים', isFolder: true, ok: false, id: 'copyDir', url: 'https://drive/copyDir', done: 9, failed: 1, errors: ['שיעורים/נעול.pdf: בעל הקובץ חסם העתקה של הקובץ הזה'] }];
+    return { ok: true, status: 200, text: async () => `2026-12-21T10:00:00Z ✓ ...\n2026-12-21T10:00:01Z RESULT_SEALED:${await seal(result, gh.dispatched.at(-1).inputs.reply_key)}\n` };
   }
   return json(404, { message: 'Not Found ' + p });
 }
@@ -110,6 +110,7 @@ const area = (name) => ({
 });
 const notifications = [];
 const downloads = [];
+const alarms = [];
 globalThis.chrome = {
   runtime: {
     getManifest: () => ({ oauth2: { client_id: 'test.apps.googleusercontent.com' } }),
@@ -122,6 +123,7 @@ globalThis.chrome = {
   contextMenus: { removeAll: (cb) => cb(), create() {}, onClicked: ev('menu') },
   notifications: { create: (id, o) => notifications.push({ id, ...o }), clear() {}, onButtonClicked: ev('nbtn'), onClicked: ev('nclick') },
   downloads: { download: async (o) => (downloads.push(o), downloads.length), onChanged: ev('dl') },
+  alarms: { create: (name, o) => alarms.push({ name, ...o }), onAlarm: ev('alarm') },
   commands: { onCommand: ev('cmd') },
   scripting: { executeScript: async () => [] },
   tabs: { create() {} },
@@ -236,5 +238,19 @@ test('שיטת GitHub: טוקן שגוי נדחה, טוקן נכון – שלי�
   assert.equal(j.ghRunUrl, 'https://github.com/run/77');
   assert.equal(gh.dispatched[0].inputs.folder_name, 'הועתק מקישורים');
   assert.equal(calls.length, before, 'בשיטת GitHub התוסף לא פונה לדרייב בכלל');
+
+  // הגבלה זמנית של Google: לא נכשל, אלא ממתין ומנסה שוב לבד – עם מזהה בקשה חדש
+  gh.result = [{ name: 'x', ok: false, error: 'הגבלה', retryLater: true, errors: [] }];
+  await send({ type: 'retry', jobId: j.id });
+  for (let i = 0; i < 300 && !jobs()[0].notBefore; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(jobs()[0].status, 'queued');
+  assert.match(jobs()[0].message, /אנסה שוב לבד/);
+  assert.equal(alarms.at(-1).name, `retry:${j.id}`);
+  const ids = gh.dispatched.map((d) => d.inputs.request_id);
+  assert.equal(new Set(ids).size, 2, 'מזהה חדש בכל ניסיון');
+  listeners.alarm[0]();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(gh.dispatched.length, 2, 'לא מנסים לפני הזמן');
+  await send({ type: 'cancel', jobId: j.id });
   await send({ type: 'setGithub', token: '' });
 });
